@@ -188,7 +188,7 @@ assert.deepStrictEqual(picked.map((f) => f.documentId), [201, 204, 205, 206, 207
 const searchMsgs = entries.map((e, i) => msg(i + 1, e.documentId, e.caption, e.fileName));
 const client = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { cinebox_node1_2gv6_bot: () => [linkReply('https://cinebox.example.com/dl/abc123')] },
+    botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const service = new TelegramMovieService({ createClient: () => client });
 
@@ -198,32 +198,32 @@ assert.strictEqual(found.length, 2, 'searchChannel must return the deduped files
 const result = await service.searchWithLinks('Hanuman');
 assert.strictEqual(result.files.length, 2, 'searchWithLinks must return one result per file');
 assert.strictEqual(client.calls.forwards.length, 2, 'each file must be forwarded once');
-assert.deepStrictEqual(result.files[0].links, ['https://cinebox.example.com/dl/abc123']);
-assert.deepStrictEqual(result.files[1].links, ['https://cinebox.example.com/dl/abc123']);
+assert.deepStrictEqual(result.files[0].links, ['https://public.example.com/dl/abc123']);
+assert.deepStrictEqual(result.files[1].links, ['https://public.example.com/dl/abc123']);
 
 // Only the first link per file — a bot that answers with three links
 // (download + watch + mirror) sends just the download link on.
 const threeLinkClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { cinebox_node1_2gv6_bot: () => [{ id: 50, date: 9999999999, message: 'Download https://cinebox.example.com/dl/first Watch https://cinebox.example.com/watch/second Mirror https://cinebox.example.com/dl/third' }] },
+    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/first Watch https://public.example.com/watch/second Mirror https://public.example.com/dl/third' }] },
 });
 const threeLinkService = new TelegramMovieService({ createClient: () => threeLinkClient });
 const threeLinkResult = await threeLinkService.searchWithLinks('Hanuman');
-assert.deepStrictEqual(threeLinkResult.files[0].links, ['https://cinebox.example.com/dl/first'],
+assert.deepStrictEqual(threeLinkResult.files[0].links, ['https://public.example.com/dl/first'],
     'only the first link per file is kept');
 
 // A reply older than the forward (a previous file's links) is ignored,
 // even when it is still among the latest messages.
 const staleClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { cinebox_node1_2gv6_bot: () => [
+    botReplies: { PublicDirectFileToLinkBot: () => [
         { id: 5, date: 9999999999, message: 'Download https://stale.example.com/old' },
-        { id: 50, date: 9999999999, message: 'Download https://cinebox.example.com/dl/fresh' },
+        { id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/fresh' },
     ] },
 });
 const staleService = new TelegramMovieService({ createClient: () => staleClient });
 const staleResult = await staleService.searchWithLinks('Hanuman');
-assert.deepStrictEqual(staleResult.files[0].links, ['https://cinebox.example.com/dl/fresh'],
+assert.deepStrictEqual(staleResult.files[0].links, ['https://public.example.com/dl/fresh'],
     'an older reply must not stand in for this forward');
 
 // Shortening: a working shortener returns the short link, a failing one
@@ -254,10 +254,10 @@ globalThis.fetch = realFetch;
 const fallbackClient = fakeClient({
     searchMessages: searchMsgs,
     botReplies: {
-        cinebox_node1_2gv6_bot: (forwards) => (forwards <= 1
-            ? [linkReply('https://cinebox.example.com/dl/abc123')]
+        PublicDirectFileToLinkBot: (forwards) => (forwards <= 1
+            ? [linkReply('https://public.example.com/dl/xyz789')]
             : [limitReply]),
-        PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/xyz789')],
+        cinebox_node1_2gv6_bot: () => [linkReply('https://public.example.com/dl/abc123')],
     },
 });
 const fallbackService = new TelegramMovieService({ createClient: () => fallbackClient });
@@ -266,12 +266,12 @@ const fallbackResult = await fallbackService.searchWithLinks('Hanuman', async (e
     streamed.push(entry);
 });
 assert.strictEqual(streamed.length, 2, 'onFile must fire once per file, as each finishes');
-assert.strictEqual(streamed[0].bot, 'cinebox_node1_2gv6_bot');
-assert.strictEqual(streamed[1].bot, 'PublicDirectFileToLinkBot', 'throttled bot must fall through to the next one');
-assert.deepStrictEqual(streamed[1].links, ['https://public.example.com/dl/xyz789']);
+assert.strictEqual(streamed[0].bot, 'PublicDirectFileToLinkBot');
+assert.strictEqual(streamed[1].bot, 'cinebox_node1_2gv6_bot', 'throttled bot must fall through to the next one');
+assert.deepStrictEqual(streamed[1].links, ['https://public.example.com/dl/abc123']);
 assert.strictEqual(fallbackClient.calls.forwards.length, 3, 'file 1 -> bot 1, file 2 -> bot 1 (limited) -> bot 2');
 assert.ok(
-    (fallbackService._limitedUntil.get('cinebox_node1_2gv6_bot') || 0) > Date.now() + 100_000,
+    (fallbackService._limitedUntil.get('PublicDirectFileToLinkBot') || 0) > Date.now() + 100_000,
     'a throttled bot must stay out for the 2-minute cooldown',
 );
 const allLinks = fallbackResult.files.flatMap((f) => f.links);
@@ -281,7 +281,7 @@ assert.strictEqual(new Set(allLinks).size, allLinks.length, 'no link may be sent
 // wanted quality is picked from what came back.
 const qualityClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { cinebox_node1_2gv6_bot: () => [linkReply('https://cinebox.example.com/dl/abc123')] },
+    botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const qualityService = new TelegramMovieService({ createClient: () => qualityClient });
 const only720 = await qualityService.searchWithLinks('Hanuman 720p', async () => {});
@@ -299,7 +299,7 @@ const four720Client = fakeClient({
         msg(4, 304, 'Mad Max 1979 720p', 'Mad.Max.1979.720p.10bit.mkv'),
         msg(5, 305, 'Mad Max 1979 1080p', 'Mad.Max.1979.1080p.BluRay.mkv'),
     ],
-    botReplies: { cinebox_node1_2gv6_bot: () => [linkReply('https://cinebox.example.com/dl/abc123')] },
+    botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const four720Service = new TelegramMovieService({ createClient: () => four720Client });
 const all720 = await four720Service.searchWithLinks('Mad Max 1979 720p', async () => {});
@@ -313,7 +313,7 @@ const captionQualityClient = fakeClient({
         msg(1, 401, 'The Lord of the Rings The Rings of Power S01 COMBiNED\n480p | Hindi', 'The Lord of the Rings The Rings of Power S01 COMBiNED.mkv'),
         msg(2, 402, 'The Lord of the Rings The Rings of Power S01 COMBiNED\n480p | Hindi', '480p.mkv'),
     ],
-    botReplies: { cinebox_node1_2gv6_bot: () => [linkReply('https://cinebox.example.com/dl/abc123')] },
+    botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const captionQualityService = new TelegramMovieService({ createClient: () => captionQualityClient });
 const caption480 = await captionQualityService.searchWithLinks('Lord of the Rings Rings of Power S01 480p', async () => {});
@@ -323,7 +323,7 @@ assert.strictEqual(caption480.fellBack, false);
 // Wanted quality missing — the available quality comes back instead.
 const only1080Client = fakeClient({
     searchMessages: [msg(3, 222, 'Hanu-Man 2024 1080p', 'Hanu-Man.2024.1080p.mkv')],
-    botReplies: { cinebox_node1_2gv6_bot: () => [linkReply('https://cinebox.example.com/dl/abc123')] },
+    botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const only1080Service = new TelegramMovieService({ createClient: () => only1080Client });
 const fellBack = await only1080Service.searchWithLinks('Hanuman 720p', async () => {});
@@ -372,7 +372,7 @@ assert.ok(/Sent all links/.test(finalText), 'final message must say all links we
 // Each result shows its audio and size.
 const audioClient = fakeClient({
     searchMessages: [msg(1, 501, 'Mad Max 1979 Hin Eng Esub 720p', 'Mad.Max.1979.Hin.Eng.Esub.720p.BluRay.mkv')],
-    botReplies: { cinebox_node1_2gv6_bot: () => [linkReply('https://cinebox.example.com/dl/abc123')] },
+    botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const audioService = new TelegramMovieService({ createClient: () => audioClient });
 audioService.shortenUrl = async () => 'https://is.gd/abc123';
