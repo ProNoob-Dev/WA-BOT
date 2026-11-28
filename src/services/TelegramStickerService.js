@@ -47,7 +47,7 @@ const ANIM_WEBP_MAX = 500 * 1024;    // 500 KB — WhatsApp animated sticker lim
 const EXIF_OVERHEAD = 1024;
 const ANIM_BUDGET = ANIM_WEBP_MAX - EXIF_OVERHEAD;
 const STATIC_BUDGET = STICKER_WEBP_MAX - EXIF_OVERHEAD;
-const DOWNLOAD_CONCURRENCY = 3;
+const DOWNLOAD_CONCURRENCY = 8;
 // Conversion is CPU-bound (Lottie raster + ffmpeg). Leave a core for the rest
 // of the bot, and stay serial on single/dual-core hosts like small PaaS dynos.
 // Override with STICKER_CONVERT_CONCURRENCY when the host has cores to spare.

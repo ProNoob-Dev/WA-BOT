@@ -408,7 +408,11 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
         let sent = 0;
         let sendFailed = 0;
         let animatedSent = 0;
-        for (let i = 0; i < stickers.length; i++) {
+        // Sends are network-bound (upload), so run a few at once instead of
+        // strictly one at a time — a 45-sticker pack took minutes serially.
+        // Chunks keep the pack order roughly intact and the progress honest.
+        const SEND_CONCURRENCY = 3;
+        for (let start = 0; start < stickers.length; start += SEND_CONCURRENCY) {
             if (signal.aborted) {
                 importProgress.flush();
                 await updateProgress(
@@ -419,27 +423,29 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
                 return;
             }
 
-            const sticker = stickers[i];
-            // Everything is a WebP sticker — animated ones carry an ANIM chunk
-            // and the isAnimated flag so WhatsApp plays them.
-            const stickerMsg = { sticker: sticker.buffer };
-            if (sticker.isAnimated) stickerMsg.isAnimated = true;
+            const chunk = stickers.slice(start, start + SEND_CONCURRENCY);
+            await Promise.all(chunk.map(async (sticker) => {
+                // Everything is a WebP sticker — animated ones carry an ANIM chunk
+                // and the isAnimated flag so WhatsApp plays them.
+                const stickerMsg = { sticker: sticker.buffer };
+                if (sticker.isAnimated) stickerMsg.isAnimated = true;
 
-            const ok = await sendStickerResiliently(
-                sock, chatId, stickerMsg, quotedMessage, getSock, signal
-            );
+                const ok = await sendStickerResiliently(
+                    sock, chatId, stickerMsg, quotedMessage, getSock, signal
+                );
 
-            if (ok) {
-                if (sticker.isAnimated) animatedSent++;
-                sent++;
-                // Checkpoint by the sticker's index in the Telegram pack, so a
-                // crash or /tgstop mid-pack resumes here instead of restarting.
-                importProgress.markDone(chatId, packName, sticker.index);
-            } else {
-                sendFailed++;
-            }
+                if (ok) {
+                    if (sticker.isAnimated) animatedSent++;
+                    sent++;
+                    // Checkpoint by the sticker's index in the Telegram pack, so a
+                    // crash or /tgstop mid-pack resumes here instead of restarting.
+                    importProgress.markDone(chatId, packName, sticker.index);
+                } else {
+                    sendFailed++;
+                }
+            }));
 
-            const done = resumeCount + i + 1;
+            const done = resumeCount + sent + sendFailed;
             const pct = Math.round((done / total) * 100);
             const bar = createProgressBar(pct);
             await updateProgress(
@@ -450,7 +456,8 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
                 `\n\n_Send /tgstop to cancel._`
             );
 
-            await new Promise((r) => setTimeout(r, sticker.isAnimated ? 500 : 300));
+            // Small gap between chunks so WhatsApp isn't flooded.
+            await new Promise((r) => setTimeout(r, 100));
         }
         importProgress.flush();
 

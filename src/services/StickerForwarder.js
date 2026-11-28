@@ -461,7 +461,7 @@ class StickerForwarder {
      *           onProgress?: (sent: number, total: number) => void }} [opts]
      * @returns {Promise<{ targets: string[], sent: number, failed: number }>}
      */
-    async broadcastStickerBuffers(sock, stickers, { signal, gapMs = 350, exclude = [], onProgress } = {}) {
+    async broadcastStickerBuffers(sock, stickers, { signal, gapMs = 150, exclude = [], onProgress } = {}) {
         const skip = new Set(exclude);
         const targets = (await this._resolveTargetGroupIds()).filter((t) => !skip.has(t));
         if (!targets.length || !stickers?.length) {
@@ -471,37 +471,43 @@ class StickerForwarder {
         let sent = 0;
         let failed = 0;
 
-        for (const sticker of stickers) {
+        // Sends are network-bound, so run a few stickers at once instead of
+        // strictly one at a time — a full pack took minutes serially.
+        const BROADCAST_CONCURRENCY = 3;
+        for (let start = 0; start < stickers.length; start += BROADCAST_CONCURRENCY) {
             if (signal?.aborted) break;
 
-            for (const target of targets) {
-                if (signal?.aborted) break;
-                try {
-                    if (sticker.audioBuffer) {
-                        await sendAudioSticker(sock, target, {
-                            webpBuffer: sticker.buffer,
-                            audioBuffer: sticker.audioBuffer,
-                            seconds: sticker.seconds || 5,
-                            isAnimated: sticker.isAnimated,
-                            ephemeralExpiration: 86400,
-                        });
-                    } else {
-                        const content = { sticker: sticker.buffer };
-                        if (sticker.isAnimated) content.isAnimated = true;
-                        await sock.sendMessage(target, content, {
-                            ephemeralExpiration: 86400,
-                            mediaUploadTimeoutMs: 90000,
-                        });
+            const chunk = stickers.slice(start, start + BROADCAST_CONCURRENCY);
+            await Promise.all(chunk.map(async (sticker) => {
+                for (const target of targets) {
+                    if (signal?.aborted) break;
+                    try {
+                        if (sticker.audioBuffer) {
+                            await sendAudioSticker(sock, target, {
+                                webpBuffer: sticker.buffer,
+                                audioBuffer: sticker.audioBuffer,
+                                seconds: sticker.seconds || 5,
+                                isAnimated: sticker.isAnimated,
+                                ephemeralExpiration: 86400,
+                            });
+                        } else {
+                            const content = { sticker: sticker.buffer };
+                            if (sticker.isAnimated) content.isAnimated = true;
+                            await sock.sendMessage(target, content, {
+                                ephemeralExpiration: 86400,
+                                mediaUploadTimeoutMs: 90000,
+                            });
+                        }
+                        sent++;
+                        this.countSent++;
+                    } catch (err) {
+                        failed++;
+                        this.countErrors++;
+                        logger.warn(`Sticker broadcast to ${target} failed: ${err?.message || err}`);
                     }
-                    sent++;
-                    this.countSent++;
-                } catch (err) {
-                    failed++;
-                    this.countErrors++;
-                    logger.warn(`Sticker broadcast to ${target} failed: ${err?.message || err}`);
+                    await new Promise((r) => setTimeout(r, gapMs));
                 }
-                await new Promise((r) => setTimeout(r, gapMs));
-            }
+            }));
             onProgress?.(sent, stickers.length * targets.length);
         }
 
