@@ -53,7 +53,7 @@ export const config = {
     /** How often to self-ping (ms, default 4 min — well under the 1h free-tier idle timer). */
     SELF_PING_INTERVAL_MS: Math.max(60_000, parseInt(process.env.SELF_PING_INTERVAL_MS, 10) || 4 * 60_000),
     /** Free-tier /movie searches per user per day (default 3). */
-    MOVIE_DAILY_LIMIT: Math.max(1, parseInt(process.env.MOVIE_DAILY_LIMIT, 10) || 3),
+    MOVIE_DAILY_LIMIT: Math.max(1, parseInt(process.env.MOVIE_DAILY_LIMIT, 10) || 5),
     /** Telegram movie search (gramJS user client): app credentials for the
      * one-time login, saved session, source channel and link bot. */
     TG_API_ID: process.env.TG_API_ID?.trim() || '',

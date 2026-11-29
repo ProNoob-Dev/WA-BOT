@@ -797,11 +797,11 @@ export const COMMAND_HANDLERS = {
     checklimit: ({ sock, chatId, senderJid, args, originalMsg, pushName, ctx }) => handleCheckLimit(sock, chatId, senderJid, args, originalMsg, pushName, ctx),
 
     /* ── Owner: premium / mod / channels ── */
-    addpremium: ({ sock, chatId, senderJid, args, ctx }) => handleAddPremium(sock, chatId, senderJid, args, ctx),
-    removepremium: ({ sock, chatId, senderJid, args, ctx }) => handleRemovePremium(sock, chatId, senderJid, args, ctx),
+    addpremium: ({ sock, chatId, senderJid, args, originalMsg, ctx }) => handleAddPremium(sock, chatId, senderJid, args, originalMsg, ctx),
+    removepremium: ({ sock, chatId, senderJid, args, originalMsg, ctx }) => handleRemovePremium(sock, chatId, senderJid, args, originalMsg, ctx),
     premium: ({ sock, chatId, senderJid, ctx }) => handleListPremium(sock, chatId, senderJid, ctx),
-    addmod: ({ sock, chatId, senderJid, args, ctx }) => handleAddMod(sock, chatId, senderJid, args, ctx),
-    removemod: ({ sock, chatId, senderJid, args, ctx }) => handleRemoveMod(sock, chatId, senderJid, args, ctx),
+    addmod: ({ sock, chatId, senderJid, args, originalMsg, ctx }) => handleAddMod(sock, chatId, senderJid, args, originalMsg, ctx),
+    removemod: ({ sock, chatId, senderJid, args, originalMsg, ctx }) => handleRemoveMod(sock, chatId, senderJid, args, originalMsg, ctx),
     addchannel: ({ sock, chatId, args, senderJid, ctx }) => handleAddChannel(sock, chatId, args, senderJid, ctx),
     removechannel: ({ sock, chatId, args, senderJid, ctx }) => handleRemoveChannel(sock, chatId, args, senderJid, ctx),
     channels: ({ sock, chatId, senderJid, ctx }) => handleChannels(sock, chatId, senderJid, ctx),

@@ -5,6 +5,8 @@
  */
 import { logger } from '../../utils/logger.js';
 import { config } from '../../config/config.js';
+import { normalizePhoneNumber } from '../../utils/permissions.js';
+import { DAILY_LIMIT, formatLimitReached } from '../../controllers/MovieController.js';
 import { QUALITY_RE, audioOf, formatSize } from '../../services/TelegramMovieService.js';
 import { safeSendMessage, editMessageText } from '../../utils/waMessage.js';
 
@@ -81,6 +83,26 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
         await send(sock, chatId, '⚠️ Add the quality too — e.g. `/tgmovie Lucifer S01 720p`\n\nQualities: 480p, 720p, 1080p, 2160p, 4K.', originalMsg);
         return;
     }
+    // Same daily limit as /movie: premium/owner/mod unlimited, everyone else
+    // shares one counter per day. Fail open if the movie controller is absent.
+    const mc = ctx.movieController;
+    let limitPhone = '';
+    let unlimited = false;
+    if (mc) {
+        try {
+            const userId = await mc._resolvePhoneNumber(sock, chatId, senderJid);
+            limitPhone = normalizePhoneNumber(userId);
+            unlimited = await mc.isUnlimitedUser(userId);
+            const count = unlimited ? 0 : await mc.getUserSearchCount(limitPhone);
+            if (!unlimited && count >= DAILY_LIMIT) {
+                await send(sock, chatId, formatLimitReached(), originalMsg);
+                return;
+            }
+        } catch (err) {
+            logger.warn(`tgmovie limit check failed, letting it through: ${err?.message || err}`);
+            limitPhone = '';
+        }
+    }
     const progress = await send(sock, chatId, `🔍 Searching Universe Database for *${query}*…`, originalMsg);
     const progressKey = progress?.key || null;
     // One message for the whole run: links keep appending to it, no spam.
@@ -126,5 +148,11 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
     }
     if (withLinks === result.files.length) messageText += '\n\n✅ Sent all links.';
     else messageText += `\n\n⚠️ Sent ${withLinks} of ${result.files.length} links — the rest had no link yet. Try again in a bit.`;
+    // A search that returned files counts against the daily limit.
+    if (mc && limitPhone && !unlimited) {
+        try { await mc.incrementSearchCount(limitPhone); } catch (err) {
+            logger.warn(`tgmovie count increment failed: ${err?.message || err}`);
+        }
+    }
     await refresh();
 }
