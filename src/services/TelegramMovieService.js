@@ -15,6 +15,11 @@
  * Telegram document id). Different qualities are different files, so all of
  * them are forwarded, but only the first link of each comes back — the
  * bot's extra links are mirrors, and the user wants just the download link.
+ *
+ * A second channel (TG_MOVIE_FALLBACK_CHANNEL) is searched only when the
+ * main channel has no file of the wanted quality — or nothing at all. A
+ * file that lives in both channels is forwarded once, matched by document
+ * id, and each file is forwarded from the channel it came from.
  * Series episodes are separate files and each gets its own links.
  *
  * Link bots: the first bot answers most files, but it throttles (about 2
@@ -206,6 +211,12 @@ export function mediaEntries(messages) {
     return out;
 }
 
+/** Merge two entry lists, keeping the first copy of a file that appears in both channels (same document id). */
+export function mergeEntries(main, extra) {
+    const seen = new Set((main || []).map((f) => f.documentId).filter(Boolean));
+    return [...(main || []), ...(extra || []).filter((f) => !f.documentId || !seen.has(f.documentId))];
+}
+
 function createGramClient(session, apiId, apiHash) {
     return new TelegramClient(new StringSession(session || ''), apiId, apiHash, {
         connectionRetries: 5,
@@ -223,6 +234,11 @@ export class TelegramMovieService {
 
     get channelId() {
         return String(config.TG_MOVIE_CHANNEL || '-1001707605233').trim();
+    }
+
+    /** Second channel, searched only when the main channel comes up empty. */
+    get fallbackChannelId() {
+        return String(config.TG_MOVIE_FALLBACK_CHANNEL || '-1004405519833').trim();
     }
 
     get linkBot() {
@@ -376,19 +392,51 @@ export class TelegramMovieService {
         }
     }
 
-    async _resolveChannel(client) {
+    async _resolveChannel(client, channelId = this.channelId) {
+        const id = String(channelId);
         try {
-            return await client.getEntity(this.channelId);
+            return await client.getEntity(id);
         } catch {
             // Raw ids are not always resolvable — fall back to the dialog list.
             const dialogs = await client.getDialogs({});
-            const target = BigInt(this.channelId.replace(/^-100/, ''));
+            const target = BigInt(id.replace(/^-100/, ''));
             const found = dialogs.find((d) => {
-                const id = d?.entity?.id;
-                return id !== undefined && BigInt(id).toString() === target.toString();
+                const entityId = d?.entity?.id;
+                return entityId !== undefined && BigInt(entityId).toString() === target.toString();
             });
-            if (!found) throw new Error(`Cannot open Telegram channel ${this.channelId} — is the account a member?`);
+            if (!found) throw new Error(`Cannot open Telegram channel ${id} — is the account a member?`);
             return found.entity;
+        }
+    }
+
+    /** Search one channel; entries carry the channel so each file is forwarded from where it lives. */
+    async _channelEntries(client, channelEntity, titleQuery, label = 'main') {
+        const found = await client.getMessages(channelEntity, { search: titleQuery, limit: 20 });
+        const entries = mediaEntries(found);
+        for (const entry of entries) entry.channelEntity = channelEntity;
+        logger.info(`tgmovie: search "${titleQuery}" in the ${label} channel returned ${found.length} message(s), ${entries.length} file(s)`);
+        return entries;
+    }
+
+    /**
+     * Search the fallback channel. [] when it is unset, the same as the
+     * main channel, or unreachable — the main channel's results still stand.
+     */
+    async _fallbackEntries(client, titleQuery) {
+        const fallbackId = this.fallbackChannelId;
+        if (!fallbackId || fallbackId === this.channelId) return [];
+        let channel;
+        try {
+            channel = await this._resolveChannel(client, fallbackId);
+        } catch (err) {
+            logger.warn(`tgmovie: fallback channel ${fallbackId} unreachable (${err?.message || err}) — main channel only`);
+            return [];
+        }
+        try {
+            return await this._channelEntries(client, channel, titleQuery, 'fallback');
+        } catch (err) {
+            logger.warn(`tgmovie: fallback channel search failed (${err?.message || err}) — main channel only`);
+            return [];
         }
     }
 
@@ -529,15 +577,26 @@ export class TelegramMovieService {
         const wanted = String(query).match(QUALITY_RE)?.[1]?.toLowerCase().replace('4k', '2160p') || null;
         let titleQuery = wanted ? String(query).replace(QUALITY_RE, '').replace(/\s+/g, ' ').trim() : String(query);
         if (!titleQuery) titleQuery = String(query);
-        const found = await client.getMessages(channel, { search: titleQuery, limit: 20 });
-        const entries = mediaEntries(found);
-        logger.info(`tgmovie: search "${titleQuery}" returned ${found.length} message(s), ${entries.length} file(s)`);
+        const entries = await this._channelEntries(client, channel, titleQuery, 'main');
         let files = entries;
         let fellBack = false;
         if (wanted) {
             const matching = files.filter((f) => fileQuality(f) === wanted);
             if (matching.length) files = matching;
-            else if (files.length) fellBack = true;
+            else {
+                // No file of the wanted quality in the main channel — try the
+                // fallback channel before showing what's available.
+                const fallback = await this._fallbackEntries(client, titleQuery);
+                const fallbackMatching = fallback.filter((f) => fileQuality(f) === wanted);
+                if (fallbackMatching.length) files = fallbackMatching;
+                else if (fallback.length || entries.length) {
+                    files = mergeEntries(entries, fallback);
+                    fellBack = files.length > 0;
+                }
+            }
+        } else if (!entries.length) {
+            // No quality was asked for and the main channel has nothing — try the fallback channel.
+            files = await this._fallbackEntries(client, titleQuery);
         }
         // One file per quality only when no quality was asked for, or when
         // falling back to what's available — a quality that was asked for
@@ -550,7 +609,7 @@ export class TelegramMovieService {
             logger.info(`tgmovie: fetching links for file ${index + 1}/${files.length}: ${file.fileName}`);
             let entry = { file, links: [], bot: null };
             try {
-                const { links, bot } = await this.linksForFile(file, channel);
+                const { links, bot } = await this.linksForFile(file, file.channelEntity || channel);
                 entry = { file, links, bot };
             } catch (err) {
                 logger.warn(`Link bot forward failed for ${file.fileName}: ${err?.message || err}`);

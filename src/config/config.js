@@ -60,6 +60,8 @@ export const config = {
     TG_API_HASH: process.env.TG_API_HASH?.trim() || '',
     TG_SESSION: process.env.TG_SESSION?.trim() || '',
     TG_MOVIE_CHANNEL: process.env.TG_MOVIE_CHANNEL?.trim() || '-1001707605233',
+    /** Second movie channel — searched only when the main channel has no file of the wanted quality (or nothing at all). */
+    TG_MOVIE_FALLBACK_CHANNEL: process.env.TG_MOVIE_FALLBACK_CHANNEL?.trim() || '-1004405519833',
     TG_LINK_BOT: process.env.TG_LINK_BOT?.trim() || 'PublicDirectFileToLinkBot',
     /** Link bots tried in order when one throttles or stays silent. */
     TG_LINK_BOTS: process.env.TG_LINK_BOTS?.trim() || 'PublicDirectFileToLinkBot,cinebox_node1_2gv6_bot,reaperfiletolinkbot,FileToLinkV5Bot,HyperLinkGenXBot',

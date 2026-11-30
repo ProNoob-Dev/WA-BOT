@@ -28,6 +28,7 @@ const {
     extractUrlsFromMessage,
     isLimitReply,
     mediaEntries,
+    mergeEntries,
     pickOnePerQuality,
     audioOf,
     formatSize,
@@ -53,8 +54,9 @@ const msg = (id, documentId, caption, fileName) => ({
     },
 });
 
-function fakeClient({ searchMessages = [], botReplies = {} } = {}) {
+function fakeClient({ searchMessages = [], searchByChannel = null, failEntityIds = [], botReplies = {} } = {}) {
     // botReplies: { botName: (forwardCount) => [messages] }
+    // searchByChannel: { channelId: [messages] } — per-channel search results
     const calls = { forwards: [] };
     let forwardCount = 0;
     return {
@@ -65,6 +67,7 @@ function fakeClient({ searchMessages = [], botReplies = {} } = {}) {
             return { username: 'testuser', firstName: 'Test', id: 1 };
         },
         async getEntity(id) {
+            if (failEntityIds.includes(id)) throw new Error('CHANNEL_PRIVATE');
             return { __entity: id };
         },
         async getDialogs() {
@@ -72,7 +75,13 @@ function fakeClient({ searchMessages = [], botReplies = {} } = {}) {
         },
         async getMessages(entity, { limit } = {}) {
             const fn = botReplies[entity?.__entity];
-            if (!fn) return searchMessages;
+            if (!fn) {
+                if (searchByChannel) {
+                    const per = searchByChannel[entity?.__entity];
+                    if (per !== undefined) return per;
+                }
+                return searchMessages;
+            }
             // The pre-forward baseline read (limit 1) sees only the old
             // message already in the chat; the poll reads the bot's replies.
             if (limit === 1) return [{ id: 10, date: 1, message: 'old message' }];
@@ -92,6 +101,15 @@ function fakeClient({ searchMessages = [], botReplies = {} } = {}) {
         session: { save: () => 'FAKE-SESSION' },
     };
 }
+
+// The link-bot poll sleeps 3s per file and only three tests exercise the
+// poll itself (first-link-only, stale reply, bot fallback + cooldown).
+// Every other search test stubs it so this script keeps a margin under the
+// suite's 120s per-check budget. Forwarding (and its fromPeer) still runs
+// for real.
+const instantLinks = (svc) => {
+    svc._waitForLinks = async () => ({ links: ['https://public.example.com/dl/abc123'], limited: false });
+};
 
 const linkReply = (url) => ({
     id: 50, date: 9999999999, message: 'Here is your file, tap below',
@@ -185,12 +203,23 @@ const picked = pickOnePerQuality(qualityFiles);
 assert.deepStrictEqual(picked.map((f) => f.documentId), [201, 204, 205, 206, 207],
     'one file per quality; episodes keep their own slot');
 
+// Merge across channels: a file in both keeps its first copy, the rest stay.
+assert.deepStrictEqual(
+    mergeEntries(
+        [{ documentId: '1' }, { documentId: '2' }],
+        [{ documentId: '1' }, { documentId: '3' }, { documentId: null }],
+    ).map((f) => f.documentId),
+    ['1', '2', '3', null],
+    'mergeEntries must keep the first copy of a file in both channels',
+);
+
 const searchMsgs = entries.map((e, i) => msg(i + 1, e.documentId, e.caption, e.fileName));
 const client = fakeClient({
     searchMessages: searchMsgs,
     botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const service = new TelegramMovieService({ createClient: () => client });
+instantLinks(service);
 
 const found = await service.searchChannel('Hanuman');
 assert.strictEqual(found.length, 2, 'searchChannel must return the deduped files');
@@ -284,6 +313,7 @@ const qualityClient = fakeClient({
     botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const qualityService = new TelegramMovieService({ createClient: () => qualityClient });
+instantLinks(qualityService);
 const only720 = await qualityService.searchWithLinks('Hanuman 720p', async () => {});
 assert.strictEqual(only720.files.length, 1, '720p asked and present — only the 720p file comes back');
 assert.ok(only720.files[0].file.fileName.includes('720p'));
@@ -302,6 +332,7 @@ const four720Client = fakeClient({
     botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const four720Service = new TelegramMovieService({ createClient: () => four720Client });
+instantLinks(four720Service);
 const all720 = await four720Service.searchWithLinks('Mad Max 1979 720p', async () => {});
 assert.strictEqual(all720.files.length, 4, '720p asked and four 720p files exist — all four come back');
 assert.strictEqual(all720.fellBack, false);
@@ -316,6 +347,7 @@ const captionQualityClient = fakeClient({
     botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const captionQualityService = new TelegramMovieService({ createClient: () => captionQualityClient });
+instantLinks(captionQualityService);
 const caption480 = await captionQualityService.searchWithLinks('Lord of the Rings Rings of Power S01 480p', async () => {});
 assert.strictEqual(caption480.files.length, 2, 'a file with no quality in its name must still match via its caption');
 assert.strictEqual(caption480.fellBack, false);
@@ -326,11 +358,92 @@ const only1080Client = fakeClient({
     botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const only1080Service = new TelegramMovieService({ createClient: () => only1080Client });
+instantLinks(only1080Service);
 const fellBack = await only1080Service.searchWithLinks('Hanuman 720p', async () => {});
 assert.strictEqual(fellBack.files.length, 1, '720p asked but only 1080p exists — the 1080p file comes back');
 assert.ok(fellBack.files[0].file.fileName.includes('1080p'));
 assert.strictEqual(fellBack.fellBack, true, 'missing quality must flag the fallback');
 assert.strictEqual(fellBack.wantedQuality, '720p');
+
+// Fallback channel: searched only when the main channel has no file of
+// the wanted quality — and a file in both channels is forwarded once.
+const MAIN = '-1001707605233';
+const FALLBACK = '-1004405519833';
+const byChannel = (mainMsgs, fallbackMsgs) => ({ [MAIN]: mainMsgs, [FALLBACK]: fallbackMsgs });
+
+// Main has only 1080p, fallback has the wanted 720p.
+const fallbackQualityClient = fakeClient({
+    searchByChannel: byChannel(
+        [msg(3, 222, 'Hanu-Man 2024 1080p', 'Hanu-Man.2024.1080p.mkv')],
+        [msg(7, 777, 'Hanu-Man 2024 720p', 'Hanu-Man.2024.720p.mkv')],
+    ),
+});
+const fallbackQualityService = new TelegramMovieService({ createClient: () => fallbackQualityClient });
+instantLinks(fallbackQualityService);
+const fromFallback = await fallbackQualityService.searchWithLinks('Hanuman 720p', async () => {});
+assert.strictEqual(fromFallback.files.length, 1, 'main lacks 720p, fallback has it — the 720p file comes back');
+assert.ok(fromFallback.files[0].file.fileName.includes('720p'));
+assert.strictEqual(fromFallback.fellBack, false, 'a fallback-channel hit is not a quality fallback');
+assert.strictEqual(fallbackQualityClient.calls.forwards[0].fromPeer.__entity, FALLBACK,
+    'a fallback-channel file must be forwarded from the fallback channel');
+
+// Main has nothing at all — the fallback channel fills in.
+const emptyMainClient = fakeClient({
+    searchByChannel: byChannel(
+        [],
+        [msg(7, 777, 'Hanu-Man 2024 720p', 'Hanu-Man.2024.720p.mkv')],
+    ),
+});
+const emptyMainService = new TelegramMovieService({ createClient: () => emptyMainClient });
+instantLinks(emptyMainService);
+const fromEmptyMain = await emptyMainService.searchWithLinks('Hanuman 720p', async () => {});
+assert.strictEqual(fromEmptyMain.files.length, 1, 'empty main channel — the fallback file comes back');
+assert.strictEqual(fromEmptyMain.fellBack, false);
+
+// Neither channel has the wanted quality — what's available comes back,
+// deduped: the same file in both channels is sent once.
+const both1080Client = fakeClient({
+    searchByChannel: byChannel(
+        [msg(3, 222, 'Hanu-Man 2024 1080p', 'Hanu-Man.2024.1080p.mkv')],
+        [
+            msg(8, 222, 'Hanu-Man 2024 1080p', 'Hanu-Man.2024.1080p.mkv'),
+            msg(9, 444, 'Hanu-Man 2024 480p', 'Hanu-Man.2024.480p.mkv'),
+        ],
+    ),
+});
+const both1080Service = new TelegramMovieService({ createClient: () => both1080Client });
+instantLinks(both1080Service);
+const merged = await both1080Service.searchWithLinks('Hanuman 720p', async () => {});
+assert.strictEqual(merged.files.length, 2, 'same file in both channels must come back once');
+assert.deepStrictEqual(merged.files.map((f) => f.file.documentId), ['222', '444']);
+assert.strictEqual(merged.fellBack, true);
+assert.strictEqual(both1080Client.calls.forwards.length, 2, 'each merged file must be forwarded once');
+
+// The fallback channel is never searched when the main channel has the
+// wanted quality — its copy of the same file must not appear twice.
+const mainHasItClient = fakeClient({
+    searchByChannel: byChannel(
+        [msg(1, 111, 'Hanu-Man 2024 720p', 'Hanu-Man.2024.720p.mkv')],
+        [msg(7, 111, 'Hanu-Man 2024 720p', 'Hanu-Man.2024.720p.mkv')],
+    ),
+});
+const mainHasItService = new TelegramMovieService({ createClient: () => mainHasItClient });
+instantLinks(mainHasItService);
+const mainOnly = await mainHasItService.searchWithLinks('Hanuman 720p', async () => {});
+assert.strictEqual(mainOnly.files.length, 1, 'main has the wanted quality — fallback must not add a second copy');
+assert.strictEqual(mainHasItClient.calls.forwards[0].fromPeer.__entity, MAIN);
+
+// An unreachable fallback channel must not break the main-channel search.
+const deadFallbackClient = fakeClient({
+    searchMessages: [msg(3, 222, 'Hanu-Man 2024 1080p', 'Hanu-Man.2024.1080p.mkv')],
+    failEntityIds: [FALLBACK],
+});
+const deadFallbackService = new TelegramMovieService({ createClient: () => deadFallbackClient });
+instantLinks(deadFallbackService);
+const mainStillWorks = await deadFallbackService.searchWithLinks('Hanuman 720p', async () => {});
+assert.strictEqual(mainStillWorks.files.length, 1, 'unreachable fallback must not break the main search');
+assert.ok(mainStillWorks.files[0].file.fileName.includes('1080p'));
+assert.strictEqual(mainStillWorks.fellBack, true);
 
 // 3. Login flow --------------------------------------------------------------
 const loginClient = fakeClient();
@@ -375,6 +488,7 @@ const audioClient = fakeClient({
     botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
 });
 const audioService = new TelegramMovieService({ createClient: () => audioClient });
+instantLinks(audioService);
 audioService.shortenUrl = async () => 'https://is.gd/abc123';
 const sent5 = [];
 const sock5 = {
@@ -424,6 +538,7 @@ const sock4 = {
     },
 };
 const fallbackHandlerService = new TelegramMovieService({ createClient: () => only1080Client });
+instantLinks(fallbackHandlerService);
 fallbackHandlerService.shortenUrl = async () => 'https://is.gd/abc123';
 await handleTgMovie(sock4, 'chat1', 'owner@lid', ['Hanuman', '720p'], { telegramMovieService: fallbackHandlerService });
 const fallbackText = sent4.at(-1)?.text || '';
