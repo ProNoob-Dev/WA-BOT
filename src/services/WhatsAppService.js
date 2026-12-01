@@ -6,6 +6,7 @@
 import makeWASocket, {
     DisconnectReason,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
 } from 'baileys';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -241,7 +242,14 @@ class WhatsAppService {
 
         // Use database auth instead of file-based auth
         const { state, saveCreds } = await useDatabaseAuthState(this.authDatabase);
-        const { version } = await fetchLatestBaileysVersion();
+        // WhatsApp rejects a stale client version with 405 — prefer the live
+        // version WhatsApp itself serves, fall back to Baileys' pinned one.
+        let version;
+        try {
+            ({ version } = await fetchLatestWaWebVersion());
+        } catch {
+            ({ version } = await fetchLatestBaileysVersion());
+        }
 
         const getMessage = async (key) => {
             if (!key?.remoteJid || !key?.id) return undefined;
