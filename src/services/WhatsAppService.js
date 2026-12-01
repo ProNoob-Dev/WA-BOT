@@ -383,8 +383,12 @@ class WhatsAppService {
                     ? lastDisconnect.error.output.statusCode
                     : undefined;
                 const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+                // Back off: reconnecting every 3s after a drop hammers WhatsApp
+                // and the socket never stays up long enough for a QR to appear.
+                this._reconnectAttempts = (this._reconnectAttempts || 0) + 1;
+                const delayMs = Math.min(3000 * 2 ** (this._reconnectAttempts - 1), 120000);
 
-                logger.info('Connection closed. Reconnecting: ' + shouldReconnect);
+                logger.info(`Connection closed (status ${statusCode}, ${lastDisconnect?.error?.message || 'unknown'}). Reconnecting in ${delayMs}ms: ${shouldReconnect}`);
 
                 if (shouldReconnect) {
                     if (this._reconnectTimeout) {
@@ -398,12 +402,13 @@ class WhatsAppService {
                         } catch (error) {
                             logger.error('Reconnection error:', error.message);
                         }
-                    }, 3000);
+                    }, delayMs);
                 }
             } else if (connection === 'open') {
                 const me = this.sock?.user;
                 logger.info(`✅ Connected to WhatsApp! me.id=${me?.id} me.lid=${me?.lid}`);
                 this.isReady = true;
+                this._reconnectAttempts = 0;
                 this._startMessageCleanup();
                 
                 // Update admin panel with connected status
