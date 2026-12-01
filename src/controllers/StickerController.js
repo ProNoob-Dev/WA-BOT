@@ -856,6 +856,10 @@ class StickerController {
             }
         }
 
+        // RGB stickers carry no emoji — strip any from the text before rendering
+        const EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
+        text = text.replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim();
+
         if (!text) {
             await sock.sendMessage(chatId, {
                 text: '━━━━━━━━━━━━━━━━━━━━━━━━━━━\n'
@@ -865,7 +869,7 @@ class StickerController {
                     + '• `/rgb Hello World` — type your text\n'
                     + '• Reply to any message with `/rgb` — uses that message\'s text\n\n'
                     + '*Examples:*\n'
-                    + '• `/rgb Sassy Bot 🔥`\n'
+                    + '• `/rgb Sassy Bot`\n'
                     + '• `/rgb GG EZ`\n\n'
                     + '💡 _Reply to any message with `/rgb` to convert it!_',
             }, { quoted: originalMsg || undefined });
@@ -999,7 +1003,7 @@ class StickerController {
             let buffer = fs.readFileSync(outputPath);
             try {
                 const StickerExif = await getStickerExif();
-                const exif = new StickerExif({ pack: this.defaultPack, author: this.defaultAuthor });
+                const exif = new StickerExif({ pack: this.defaultPack.replace(EMOJI_RE, '').trim(), author: this.defaultAuthor.replace(EMOJI_RE, '').trim() });
                 buffer = await exif.add(buffer);
             } catch (metaErr) {
                 logger.warn(`RGB sticker metadata injection failed: ${metaErr.message}`);
