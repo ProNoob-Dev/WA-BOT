@@ -9,7 +9,8 @@ RUN apk add --no-cache \
     jpeg-dev \
     pango-dev \
     giflib-dev \
-    pixman-dev
+    pixman-dev \
+    font-noto-emoji
 
 WORKDIR /app
 

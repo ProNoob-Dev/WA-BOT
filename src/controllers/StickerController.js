@@ -856,9 +856,10 @@ class StickerController {
             }
         }
 
-        // RGB stickers carry no emoji — strip any from the text before rendering
+        // Mixed text: drop the emoji, keep the words. Lone emoji: it IS the sticker, keep it.
         const EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
-        text = text.replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim();
+        const stripped = text.replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim();
+        if (stripped) text = stripped;
 
         if (!text) {
             await sock.sendMessage(chatId, {
@@ -892,6 +893,8 @@ class StickerController {
             try {
                 if (fs.existsSync(BUNDLED_FONT_PATH)) {
                     GlobalFonts.registerFromPath(BUNDLED_FONT_PATH, 'RobotoBold');
+                    // Also load system fonts so a lone emoji falls back to Noto Color Emoji
+                    GlobalFonts.loadSystemFonts();
                     fontFamily = 'RobotoBold';
                     logger.info('RGB sticker using bundled Roboto font');
                 } else {
@@ -932,8 +935,8 @@ class StickerController {
                     : text.length <= 40 ? 42
                     : 32;
 
-                // Use registered font
-                ctx.font = `${fontSize}px ${fontFamily}`;
+                // Use registered font; fall back to Noto Color Emoji so a lone emoji renders
+                ctx.font = `${fontSize}px ${fontFamily}, "Noto Color Emoji", sans-serif`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
 
@@ -1003,7 +1006,7 @@ class StickerController {
             let buffer = fs.readFileSync(outputPath);
             try {
                 const StickerExif = await getStickerExif();
-                const exif = new StickerExif({ pack: this.defaultPack.replace(EMOJI_RE, '').trim(), author: this.defaultAuthor.replace(EMOJI_RE, '').trim() });
+                const exif = new StickerExif({ pack: this.defaultPack, author: this.defaultAuthor });
                 buffer = await exif.add(buffer);
             } catch (metaErr) {
                 logger.warn(`RGB sticker metadata injection failed: ${metaErr.message}`);
