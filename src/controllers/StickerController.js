@@ -20,6 +20,7 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BUNDLED_FONT_PATH = path.resolve(__dirname, '../../fonts/Roboto-Bold.ttf');
+const BUNDLED_EMOJI_FONT_PATH = path.resolve(__dirname, '../../fonts/NotoColorEmoji.ttf');
 const CIRCLE_MASK_PATH = path.resolve(__dirname, '../../assets/circle-mask-512.png');
 
 /** Lazy ffmpeg — avoid loading fluent-ffmpeg/ffmpeg-static at boot. */
@@ -889,7 +890,12 @@ class StickerController {
             try {
                 if (fs.existsSync(BUNDLED_FONT_PATH)) {
                     GlobalFonts.registerFromPath(BUNDLED_FONT_PATH, 'RobotoBold');
-                    // Also load system fonts so a lone emoji falls back to Noto Color Emoji
+                    // Bundled emoji font (tested, covers all WhatsApp emoji) so the
+                    // sticker does not depend on the OS emoji package version
+                    if (fs.existsSync(BUNDLED_EMOJI_FONT_PATH)) {
+                        GlobalFonts.registerFromPath(BUNDLED_EMOJI_FONT_PATH, 'Noto Color Emoji');
+                    }
+                    // Also load system fonts as a fallback for any glyph the bundle lacks
                     GlobalFonts.loadSystemFonts();
                     fontFamily = 'RobotoBold';
                     logger.info('RGB sticker using bundled Roboto font');
@@ -963,11 +969,18 @@ class StickerController {
                     ctx.fillText(lines[j], SIZE / 2, startY + j * lineH);
                 }
 
-                // Recolor everything (words + emoji) to this frame's color,
-                // so emoji blink through the rainbow instead of staying their own color
-                ctx.globalCompositeOperation = 'source-atop';
+                // Recolor everything (words + emoji) to this frame's hue,
+                // keeping each pixel's own brightness so emoji keep their detail
+                // (eyes, mouth, shading) instead of becoming a solid silhouette.
+                // 'hue' alone would also paint the transparent background, so
+                // mask it back to the original content shape afterwards.
+                const copy = createCanvas(SIZE, SIZE);
+                copy.getContext('2d').drawImage(canvas, 0, 0);
+                ctx.globalCompositeOperation = 'hue';
                 ctx.fillStyle = color;
                 ctx.fillRect(0, 0, SIZE, SIZE);
+                ctx.globalCompositeOperation = 'destination-in';
+                ctx.drawImage(copy, 0, 0);
                 ctx.globalCompositeOperation = 'source-over';
 
                 const framePath = this._generateTempFileName('_rgb.png');
