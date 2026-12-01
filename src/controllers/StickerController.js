@@ -856,11 +856,6 @@ class StickerController {
             }
         }
 
-        // Mixed text: drop the emoji, keep the words. Lone emoji: it IS the sticker, keep it.
-        const EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
-        const stripped = text.replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim();
-        if (stripped) text = stripped;
-
         if (!text) {
             await sock.sendMessage(chatId, {
                 text: '━━━━━━━━━━━━━━━━━━━━━━━━━━━\n'
@@ -871,7 +866,8 @@ class StickerController {
                     + '• Reply to any message with `/rgb` — uses that message\'s text\n\n'
                     + '*Examples:*\n'
                     + '• `/rgb Sassy Bot`\n'
-                    + '• `/rgb GG EZ`\n\n'
+                    + '• `/rgb GG EZ`\n'
+                    + '• `/rgb you 👍` — emoji blink too\n\n'
                     + '💡 _Reply to any message with `/rgb` to convert it!_',
             }, { quoted: originalMsg || undefined });
             return;
@@ -966,6 +962,13 @@ class StickerController {
                 for (let j = 0; j < lines.length; j++) {
                     ctx.fillText(lines[j], SIZE / 2, startY + j * lineH);
                 }
+
+                // Recolor everything (words + emoji) to this frame's color,
+                // so emoji blink through the rainbow instead of staying their own color
+                ctx.globalCompositeOperation = 'source-atop';
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, SIZE, SIZE);
+                ctx.globalCompositeOperation = 'source-over';
 
                 const framePath = this._generateTempFileName('_rgb.png');
                 fs.writeFileSync(framePath, canvas.toBuffer('image/png'));
