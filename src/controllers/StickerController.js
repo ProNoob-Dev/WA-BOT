@@ -928,14 +928,27 @@ class StickerController {
 
                 const color = COLORS[i];
 
-                // Dynamic font size based on text length — no hard cap
-                let fontSize = text.length <= 4 ? 130
-                    : text.length <= 6 ? 110
-                    : text.length <= 10 ? 88
-                    : text.length <= 16 ? 70
-                    : text.length <= 25 ? 54
-                    : text.length <= 40 ? 42
-                    : 32;
+                // Dynamic font size: emoji-only text scales by emoji count —
+                // one emoji fills the sticker, two or three share the width
+                const EMOJI_SEQ_RE = /\p{Extended_Pictographic}(?:\uFE0F)?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F)?)*/gu;
+                const emojiList = text.match(EMOJI_SEQ_RE) || [];
+                const nonEmoji = text.replace(EMOJI_SEQ_RE, '').replace(/\s+/g, '');
+                let fontSize;
+                if (nonEmoji.length === 0 && emojiList.length > 0) {
+                    fontSize = emojiList.length === 1 ? 360
+                        : emojiList.length === 2 ? 220
+                        : emojiList.length === 3 ? 150
+                        : emojiList.length === 4 ? 110
+                        : 88;
+                } else {
+                    fontSize = text.length <= 4 ? 130
+                        : text.length <= 6 ? 110
+                        : text.length <= 10 ? 88
+                        : text.length <= 16 ? 70
+                        : text.length <= 25 ? 54
+                        : text.length <= 40 ? 42
+                        : 32;
+                }
 
                 // Use registered font; fall back to Noto Color Emoji so a lone emoji renders
                 ctx.font = `${fontSize}px ${fontFamily}, "Noto Color Emoji", sans-serif`;
