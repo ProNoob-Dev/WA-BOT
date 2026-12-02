@@ -125,6 +125,13 @@ class WhatsAppService {
         this._shuttingDown = false;
         this._reconnectTimeout = null;
 
+        // Self-healing: a socket can report 'open' yet fail every send
+        // (zombie connection). Count consecutive connection send failures;
+        // at the threshold, force a clean reconnect instead of staying dead.
+        this._sendFailures = 0;
+        this._forceReconnecting = false;
+        this._lastForceReconnectAt = 0;
+
         /** @type {Map<string, import('baileys').proto.IMessage>} */
         this._messageCache = new Map();
         this._messageCacheMax = 180;
@@ -348,16 +355,46 @@ class WhatsAppService {
 
         const originalSendMessage = this.sock.sendMessage.bind(this.sock);
         this.sock.sendMessage = async (jid, content, options) => {
-            const result = await originalSendMessage(jid, content, options);
             try {
-                if (result?.key?.id && content && !content.delete) {
-                    groupMessageTracker.trackOutgoingSend(jid, result, content);
+                const result = await originalSendMessage(jid, content, options);
+                this._sendFailures = 0;
+                try {
+                    if (result?.key?.id && content && !content.delete) {
+                        groupMessageTracker.trackOutgoingSend(jid, result, content);
+                    }
+                } catch (err) {
+                    logger.debug(`Outgoing message track failed: ${err?.message || err}`);
                 }
+                return result;
             } catch (err) {
-                logger.debug(`Outgoing message track failed: ${err?.message || err}`);
+                // A socket that reports 'open' yet fails every send is a zombie.
+                // After a few consecutive connection failures, force a clean
+                // reconnect instead of staying dead until the next 'close' event.
+                const msg = String(err?.message || err);
+                if (/connection closed|connection terminated|socket closed|not connected/i.test(msg)) {
+                    this._sendFailures += 1;
+                    if (this._sendFailures >= 3) {
+                        this._forceReconnect();
+                    }
+                }
+                throw err;
             }
-            return result;
         };
+    }
+
+    /** Force a clean reconnect after repeated send failures (zombie socket). */
+    _forceReconnect() {
+        if (this._shuttingDown || this._forceReconnecting) return;
+        if (Date.now() - this._lastForceReconnectAt < 30000) return;
+        this._forceReconnecting = true;
+        this._lastForceReconnectAt = Date.now();
+        this._sendFailures = 0;
+        logger.warn('Send failures show a dead socket — forcing reconnect');
+        void this.connect().catch((err) => {
+            logger.error(`Forced reconnect failed: ${err?.message || err}`);
+        }).finally(() => {
+            this._forceReconnecting = false;
+        });
     }
 
     setupEventHandlers(saveCreds) {
