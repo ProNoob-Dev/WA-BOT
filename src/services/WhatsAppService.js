@@ -509,6 +509,21 @@ class WhatsAppService {
         this.sock.ev.on('messages.upsert', ({ messages, type }) => {
             for (const msg of messages) {
                 try {
+                    // History sync after a reconnect can deliver a flood of
+                    // hours-old 'append' messages. Drop them here with one
+                    // timestamp check, before any caching or processing, so
+                    // the flood can't starve live messages. Stickers are
+                    // exempt (delayed decrypt can make them arrive late).
+                    // 'notify' messages are live and always processed.
+                    if (type !== 'notify' && msg.messageTimestamp && !extractStickerFromMessage(msg.message)) {
+                        const msgTime = typeof msg.messageTimestamp === 'number'
+                            ? msg.messageTimestamp * 1000
+                            : Number(msg.messageTimestamp) * 1000;
+                        if (Date.now() - msgTime > 300000) {
+                            continue;
+                        }
+                    }
+
                     this._cacheIncomingMessage(msg);
 
                     // Interview Q poll votes often arrive as type=append — score them
