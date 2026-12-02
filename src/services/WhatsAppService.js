@@ -542,6 +542,13 @@ class WhatsAppService {
                                 .forwardSticker(this.sock, msg, chatId, { isRetry: true })
                                 .catch(() => {});
                         }
+                        // Messages that arrive as 'append' (e.g. delivered after
+                        // a reconnect) still get processed — the age filter in
+                        // processIncomingMessage drops stale ones, so this only
+                        // answers recent messages instead of ignoring them.
+                        void this.processIncomingMessage(msg).catch((err) => {
+                            logger.error('Message handling error:', err?.message || err);
+                        });
                         continue;
                     }
 
@@ -667,8 +674,11 @@ class WhatsAppService {
                 : Number(messageTimestamp) * 1000;
             const now = Date.now();
             const age = now - msgTime;
-            const maxAge = isCommandMessage && shouldAutoDetectInstaLink(chatId) ? 120000 : 60000;
+            // Commands get a longer window — a message delayed by a decrypt
+            // retry or a reconnect should still be answered, not silently dropped.
+            const maxAge = isCommandMessage ? 300000 : 60000;
             if (age > maxAge) {
+                logger.warn(`Skipping stale message (${Math.round(age / 1000)}s old, max ${maxAge / 1000}s): ${chatId}`);
                 return;
             }
         }
