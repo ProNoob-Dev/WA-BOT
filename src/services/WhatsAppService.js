@@ -132,6 +132,13 @@ class WhatsAppService {
         this._forceReconnecting = false;
         this._lastForceReconnectAt = 0;
 
+        // Receive watchdog: the live stream can stall while the socket
+        // still reports 'open' — no messages arrive, so no sends fail and
+        // the send-failure heal never fires. Track the last message seen;
+        // if nothing arrives for a while, force a reconnect.
+        this._lastMessageAt = Date.now();
+        this._receiveWatchdogInterval = null;
+
         /** @type {Map<string, import('baileys').proto.IMessage>} */
         this._messageCache = new Map();
         this._messageCacheMax = 180;
@@ -397,6 +404,24 @@ class WhatsAppService {
         });
     }
 
+    /**
+     * Receive watchdog: if no message has arrived for 30 minutes while the
+     * socket reports 'open', the live stream has stalled (no sends are
+     * attempted, so the send-failure heal never fires). Force a reconnect.
+     * A reconnect is harmless even if the silence was genuine quiet.
+     */
+    _startReceiveWatchdog() {
+        if (this._receiveWatchdogInterval) return;
+        this._receiveWatchdogInterval = setInterval(() => {
+            if (this._shuttingDown || !this.sock) return;
+            const silentMs = Date.now() - this._lastMessageAt;
+            if (silentMs > 30 * 60 * 1000) {
+                logger.warn(`No message received for ${Math.round(silentMs / 60000)}m — live stream may be stalled, forcing reconnect`);
+                this._forceReconnect();
+            }
+        }, 5 * 60 * 1000);
+    }
+
     setupEventHandlers(saveCreds) {
         this.sock.ev.on('connection.update', async (update) => {
             const { connection, lastDisconnect, qr } = update;
@@ -455,6 +480,7 @@ class WhatsAppService {
                 this.isReady = true;
                 this._reconnectAttempts = 0;
                 this._startMessageCleanup();
+                this._startReceiveWatchdog();
                 
                 // Update admin panel with connected status
                 if (this.adminPanel) {
@@ -545,6 +571,8 @@ class WhatsAppService {
 
         this.sock.ev.on('messages.upsert', ({ messages, type }) => {
             for (const msg of messages) {
+                // Any message arriving proves the live stream is alive.
+                this._lastMessageAt = Date.now();
                 try {
                     // History sync after a reconnect can deliver a flood of
                     // hours-old 'append' messages. Drop them here with one
