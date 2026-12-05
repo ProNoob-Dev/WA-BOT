@@ -7,7 +7,7 @@ import { logger } from '../../utils/logger.js';
 import { config } from '../../config/config.js';
 import { normalizePhoneNumber } from '../../utils/permissions.js';
 import { DAILY_LIMIT, formatLimitReached } from '../../controllers/MovieController.js';
-import { parseMovieQuery, audioOf, formatSize, normalizeLinkBotName, KNOWN_LINK_BOTS, LINK_BOTS_SETTINGS_KEY } from '../../services/TelegramMovieService.js';
+import { parseMovieQuery, audioOf, formatSize } from '../../services/TelegramMovieService.js';
 import { safeSendMessage, editMessageText } from '../../utils/waMessage.js';
 
 const OWNER_PHONE = String(config.TG_LOGIN_PHONE || '+918830285258').trim();
@@ -66,81 +66,6 @@ export async function handlePendingTelegramInput(sock, chatId, senderJid, messag
         await send(sock, chatId, `❌ That code did not work (${err?.message || err}). Run \`/tglink\` again for a fresh code.`, originalMsg);
         return true;
     }
-}
-
-function formatLinkBotsOrder(list, sourceLabel) {
-    return `🔗 *Link bots* (${sourceLabel}):\n${list.map((b, i) => `${i + 1}. @${b}`).join('\n')}`;
-}
-
-function linkBotsUsage() {
-    return `Usage: \`/setlinkbots <bot1,bot2,...>\`\nExample: \`/setlinkbots reaperfiletolinkbot,cinebox_node1_2gv6_bot\`\nReset to default: \`/setlinkbots reset\`\n\nValid bots:\n${KNOWN_LINK_BOTS.map((b) => `• @${b}`).join('\n')}`;
-}
-
-/** /linkbots — owner only. Shows the current /tgmovie link-bot order and where it came from. */
-export async function handleLinkBots(sock, chatId, senderJid, ctx, originalMsg = null) {
-    const service = ctx.telegramMovieService;
-    if (!service) {
-        await send(sock, chatId, '❌ Telegram movie search is not set up on this bot yet.', originalMsg);
-        return;
-    }
-    const source = service.linkBotsSource === 'custom' ? 'saved order (set via /setlinkbots)' : 'config default';
-    await send(sock, chatId, `${formatLinkBotsOrder(service.linkBots, source)}\n\nChange it with \`/setlinkbots <bot1,bot2,...>\` — applies instantly, no redeploy.`, originalMsg);
-}
-
-/** /setlinkbots — owner only. Sets the /tgmovie link-bot order at runtime (persisted in MongoDB, applies to the next /tgmovie). */
-export async function handleSetLinkBots(sock, chatId, senderJid, args, ctx, originalMsg = null) {
-    const service = ctx.telegramMovieService;
-    if (!service) {
-        await send(sock, chatId, '❌ Telegram movie search is not set up on this bot yet.', originalMsg);
-        return;
-    }
-    const currentOrder = () => formatLinkBotsOrder(
-        service.linkBots,
-        service.linkBotsSource === 'custom' ? 'saved order' : 'config default',
-    );
-    const raw = (args || []).join(' ').trim();
-    if (!raw) {
-        await send(sock, chatId, `${linkBotsUsage()}\n\nCurrent order:\n${currentOrder()}`, originalMsg);
-        return;
-    }
-    if (/^(reset|default)$/i.test(raw)) {
-        try {
-            if (ctx.botSettings) await ctx.botSettings.deleteJson(LINK_BOTS_SETTINGS_KEY);
-        } catch (err) {
-            logger.warn(`setlinkbots reset failed: ${err?.message || err}`);
-            await send(sock, chatId, '❌ Could not clear the saved order — try again.', originalMsg);
-            return;
-        }
-        service.setLinkBots(null);
-        await send(sock, chatId, `✅ Back to the config default order:\n${currentOrder()}`, originalMsg);
-        return;
-    }
-    // Comma-separated, but spaces work too ('a, b' and 'a b' are both fine).
-    const entries = raw.split(/[\s,]+/).map((e) => e.trim()).filter(Boolean);
-    const normalised = [];
-    const unknown = [];
-    for (const entry of entries) {
-        const hit = normalizeLinkBotName(entry);
-        if (!hit) unknown.push(entry);
-        else if (!normalised.includes(hit)) normalised.push(hit);
-    }
-    if (!normalised.length || unknown.length) {
-        const unknownLine = unknown.length ? `❌ Unknown bot${unknown.length > 1 ? 's' : ''}: ${unknown.map((u) => `@${u}`).join(', ')}\n\n` : '';
-        await send(sock, chatId, `${unknownLine}${linkBotsUsage()}\n\nCurrent order:\n${currentOrder()}`, originalMsg);
-        return;
-    }
-    let persisted = Boolean(ctx.botSettings);
-    try {
-        if (ctx.botSettings) await ctx.botSettings.setJson(LINK_BOTS_SETTINGS_KEY, normalised);
-    } catch (err) {
-        logger.warn(`setlinkbots save failed: ${err?.message || err}`);
-        await send(sock, chatId, '❌ Could not save the new order — try again.', originalMsg);
-        return;
-    }
-    service.setLinkBots(normalised);
-    const dupNote = normalised.length !== entries.length ? '\n\n_Note: duplicate entries were dropped._' : '';
-    const persistNote = persisted ? '' : '\n\n⚠️ Settings storage is unavailable — this order lasts until the next restart only.';
-    await send(sock, chatId, `✅ Link-bot order updated — applies to the next /tgmovie immediately, no redeploy needed:\n${formatLinkBotsOrder(normalised, 'saved order')}${dupNote}${persistNote}`, originalMsg);
 }
 
 export async function handleTgMovie(sock, chatId, senderJid, args, ctx, originalMsg = null) {

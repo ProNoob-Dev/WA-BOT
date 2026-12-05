@@ -43,38 +43,6 @@ const FORWARD_GAP_MS = 1_000;
 const LIMIT_RE = /limit|flood|too many|try again later|per minute|rate limit|slow down|only \d+ links?|links?\s*\/\s*min/i;
 /** A quality token — a search query must carry one, for movies and series alike. */
 export const QUALITY_RE = /\b(2160p|1440p|1080p|720p|480p|360p|4k)\b/i;
-
-/** MongoDB bot_settings key for a /setlinkbots order (survives restarts/redeploys). */
-export const LINK_BOTS_SETTINGS_KEY = 'tg_link_bots';
-
-/** Canonical link bots, in the config-default order. */
-export const KNOWN_LINK_BOTS = [
-    'cinebox_node1_2gv6_bot',
-    'PublicDirectFileToLinkBot',
-    'reaperfiletolinkbot',
-    'FileToLinkV5Bot',
-    'HyperLinkGenXBot',
-];
-
-/** Normalise a link-bot username to its canonical form, or null if unknown.
- * Accepts with/without '@', any case, with/without a trailing Bot/_bot,
- * and an unambiguous short name (e.g. 'publicdirect', 'cinebox'). */
-export function normalizeLinkBotName(raw) {
-    const name = String(raw || '').trim().replace(/^@+/, '');
-    if (!name) return null;
-    const lower = name.toLowerCase();
-    for (const known of KNOWN_LINK_BOTS) {
-        if (known.toLowerCase() === lower) return known;
-    }
-    for (const variant of [`${lower}bot`, `${lower}_bot`, lower.replace(/_?bot$/, '')]) {
-        for (const known of KNOWN_LINK_BOTS) {
-            if (known.toLowerCase() === variant) return known;
-        }
-    }
-    // Unique short name: 'publicdirect' can only mean PublicDirectFileToLinkBot.
-    const prefixed = KNOWN_LINK_BOTS.filter((known) => known.toLowerCase().startsWith(lower));
-    return prefixed.length === 1 ? prefixed[0] : null;
-}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Reject if the promise does not settle in time — no Telegram call may hang a run forever. */
@@ -277,8 +245,6 @@ export class TelegramMovieService {
         this._me = null;
         this._login = null;
         this._limitedUntil = new Map();
-        /** Runtime link-bot order from /setlinkbots (persisted in bot_settings); null = config default. */
-        this._linkBotsOverride = null;
     }
 
     get channelId() {
@@ -294,23 +260,7 @@ export class TelegramMovieService {
         return this.linkBots[0];
     }
 
-    /** 'custom' when a /setlinkbots order is in effect, else 'config'. */
-    get linkBotsSource() {
-        return this._linkBotsOverride?.length ? 'custom' : 'config';
-    }
-
-    /** Set the link-bot order at runtime (null clears it back to the config default). Unknown names are dropped. */
-    setLinkBots(list) {
-        if (!Array.isArray(list)) {
-            this._linkBotsOverride = null;
-            return;
-        }
-        const normalised = [...new Set(list.map(normalizeLinkBotName).filter(Boolean))];
-        this._linkBotsOverride = normalised.length ? normalised : null;
-    }
-
     get linkBots() {
-        if (this._linkBotsOverride?.length) return [...this._linkBotsOverride];
         const list = String(config.TG_LINK_BOTS || config.TG_LINK_BOT || 'cinebox_node1_2gv6_bot')
             .split(',')
             .map((b) => b.trim())

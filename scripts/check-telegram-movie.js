@@ -495,36 +495,6 @@ assert.strictEqual(findCommand('/tglink')?.role, 'owner', '/tglink must be owner
 assert.strictEqual(typeof COMMAND_HANDLERS.tgmovie, 'function');
 assert.strictEqual(typeof COMMAND_HANDLERS.tglink, 'function');
 
-// /linkbots + /setlinkbots: registered, owner-only, wired — and the order
-// can be changed at runtime with no redeploy.
-const {
-    normalizeLinkBotName,
-    KNOWN_LINK_BOTS,
-} = await import('../src/services/TelegramMovieService.js');
-assert.strictEqual(findCommand('/linkbots')?.key, 'linkbots');
-assert.strictEqual(findCommand('/linkbots')?.role, 'owner', '/linkbots must be owner-only');
-assert.strictEqual(findCommand('/setlinkbots')?.key, 'setlinkbots');
-assert.strictEqual(findCommand('/setlinkbots')?.role, 'owner', '/setlinkbots must be owner-only');
-assert.strictEqual(typeof COMMAND_HANDLERS.linkbots, 'function');
-assert.strictEqual(typeof COMMAND_HANDLERS.setlinkbots, 'function');
-assert.strictEqual(normalizeLinkBotName('@cinebox_node1_2gv6_bot'), 'cinebox_node1_2gv6_bot');
-assert.strictEqual(normalizeLinkBotName('publicdirect'), 'PublicDirectFileToLinkBot', 'missing Bot suffix must still resolve');
-assert.strictEqual(normalizeLinkBotName('FileToLinkV5'), 'FileToLinkV5Bot');
-assert.strictEqual(normalizeLinkBotName('REAPERFILETOLINKBOT'), 'reaperfiletolinkbot');
-assert.strictEqual(normalizeLinkBotName('not-a-bot'), null);
-assert.strictEqual(normalizeLinkBotName(''), null);
-const orderService = new TelegramMovieService({ createClient: () => client });
-assert.deepStrictEqual(orderService.linkBots, KNOWN_LINK_BOTS, 'default order comes from config');
-assert.strictEqual(orderService.linkBotsSource, 'config');
-orderService.setLinkBots(['reaperfiletolinkbot', 'cinebox_node1_2gv6_bot']);
-assert.deepStrictEqual(orderService.linkBots, ['reaperfiletolinkbot', 'cinebox_node1_2gv6_bot'], 'runtime override must win immediately');
-assert.strictEqual(orderService.linkBotsSource, 'custom');
-orderService.setLinkBots(['@PublicDirect', 'bogus-bot', 'PublicDirectFileToLinkBot']);
-assert.deepStrictEqual(orderService.linkBots, ['PublicDirectFileToLinkBot'], 'override must normalise and drop unknown/duplicates');
-orderService.setLinkBots(null);
-assert.deepStrictEqual(orderService.linkBots, KNOWN_LINK_BOTS, 'clearing the override must restore the config default');
-assert.strictEqual(orderService.linkBotsSource, 'config');
-
 const sent = [];
 const sock = {
     async sendMessage(chatId, content) {

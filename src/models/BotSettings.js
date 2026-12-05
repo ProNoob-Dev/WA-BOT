@@ -114,10 +114,6 @@ class BotSettings {
             { upsert: true }
         );
     }
-
-    async deleteJson(key) {
-        await this.collection.deleteOne({ key: String(key) });
-    }
 }
 
 export default BotSettings;

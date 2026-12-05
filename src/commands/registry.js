@@ -88,22 +88,6 @@ export const COMMAND_REGISTRY = [
         category: 'movie',
     },
     {
-        names: ['/linkbots'],
-        key: 'linkbots',
-        scope: 'any',
-        role: 'owner',
-        help: 'Show the /tgmovie link-bot order (owner only)',
-        category: 'movie',
-    },
-    {
-        names: ['/setlinkbots'],
-        key: 'setlinkbots',
-        scope: 'any',
-        role: 'owner',
-        help: 'Set the /tgmovie link-bot order — `/setlinkbots <bot1,bot2,...>` or `/setlinkbots reset` (owner only)',
-        category: 'movie',
-    },
-    {
         names: ['/upcoming'],
         key: 'upcoming',
         scope: 'any',
@@ -1002,7 +986,7 @@ export const HELP_CATEGORY = {
     checklimit: 'core', viewonce: 'core',
 
     // Movies
-    movie: 'movie', upcoming: 'movie', genre: 'movie', tgmovie: 'movie', tglink: 'movie', linkbots: 'movie', setlinkbots: 'movie',
+    movie: 'movie', upcoming: 'movie', genre: 'movie', tgmovie: 'movie', tglink: 'movie',
 
     // Media download / convert
     bypass: 'movie',
