@@ -447,6 +447,11 @@ class WhatsAppService {
             }
 
             if (connection === 'close') {
+                // Capture before clearing: isReady is only true after a
+                // successful 'open'. sock.user.id is NOT a reliable login
+                // signal — it stays set from stale creds even while pairing,
+                // so a 401 during pairing was wrongly treated as a logout.
+                const wasReady = this.isReady;
                 this.isReady = false;
                 
                 // Update admin panel
@@ -462,11 +467,11 @@ class WhatsAppService {
                 const statusCode = (lastDisconnect?.error instanceof Boom)
                     ? lastDisconnect.error.output.statusCode
                     : undefined;
-                // A 401 is only a real logout if we were actually logged in.
+                // A 401 is only a real logout if we were actually connected.
                 // While waiting for a QR scan there is no session yet, so a
                 // 401 is the server refusing a pairing attempt — transient,
                 // keep retrying instead of dying disconnected.
-                const shouldReconnect = statusCode !== DisconnectReason.loggedOut || !this.sock?.user?.id;
+                const shouldReconnect = statusCode !== DisconnectReason.loggedOut || !wasReady;
                 // Back off: reconnecting every 3s after a drop hammers WhatsApp
                 // and the socket never stays up long enough for a QR to appear.
                 this._reconnectAttempts = (this._reconnectAttempts || 0) + 1;
