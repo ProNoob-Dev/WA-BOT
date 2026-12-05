@@ -36,6 +36,8 @@ import { config } from '../config/config.js';
 import { logger } from '../utils/logger.js';
 
 const URL_RE = /https?:\/\/[^\s)>\]]+/g;
+/** A bare Telegram profile link — t.me/<username> — is never a download link. */
+const TG_PROFILE_RE = /^https?:\/\/(?:t\.me|telegram\.me)\/[A-Za-z0-9_]+\/?$/i;
 const LINK_POLL_MS = 3_000;
 const PER_BOT_WAIT_MS = 60_000;
 const LIMIT_COOLDOWN_MS = 120_000;
@@ -92,7 +94,9 @@ export function extractUrlsFromMessage(message) {
             if (button?.url) found.push(String(button.url));
         }
     }
-    return [...new Set(found)];
+    // A bot's own profile link (PublicDirect's reply leads with one) is never
+    // a download link — drop it so the real link is the one taken.
+    return [...new Set(found)].filter((u) => !TG_PROFILE_RE.test(u));
 }
 
 export function qualityOf(fileName) {

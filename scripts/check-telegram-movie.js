@@ -154,6 +154,36 @@ assert.deepStrictEqual(
     'a reply with no links anywhere must yield none',
 );
 
+// A bot's own profile link is never a download link — PublicDirect's reply
+// leads with https://t.me/PublicDirectFileToLinkBot (text footer / TextUrl),
+// so the extractor must skip it and take the real download link instead.
+assert.deepStrictEqual(
+    extractUrlsFromMessage({
+        message: 'Share our bot https://t.me/PublicDirectFileToLinkBot\nDownload https://cdn.example.com/dl/1',
+    }),
+    ['https://cdn.example.com/dl/1'],
+    'a bare t.me profile link in the text must be skipped',
+);
+assert.deepStrictEqual(
+    extractUrlsFromMessage({
+        message: 'Here is your file',
+        entities: [{ className: 'MessageEntityTextUrl', url: 'https://t.me/PublicDirectFileToLinkBot' }],
+        reply_markup: { rows: [{ buttons: [{ url: 'https://cdn.example.com/dl/1' }] }] },
+    }),
+    ['https://cdn.example.com/dl/1'],
+    'a t.me profile TextUrl must be skipped in favour of the button link',
+);
+assert.deepStrictEqual(
+    extractUrlsFromMessage({ message: 'https://t.me/PublicDirectFileToLinkBot' }),
+    [],
+    'a reply with only a profile link must yield none',
+);
+assert.deepStrictEqual(
+    extractUrlsFromMessage({ message: 'Get it here https://t.me/PublicDirectFileToLinkBot?start=abc123' }),
+    ['https://t.me/PublicDirectFileToLinkBot?start=abc123'],
+    'a bot deep link (with a start payload) is a delivery link, not a profile link',
+);
+
 const entries = mediaEntries([
     msg(1, 111, 'Hanu-Man 2024 720p', 'Hanu-Man.2024.720p.mkv'),
     msg(2, 111, 'Hanu-Man 2024 720p (repost)', 'Hanu-Man.2024.720p.mkv'),
@@ -250,6 +280,18 @@ const threeLinkService = new TelegramMovieService({ createClient: () => threeLin
 const threeLinkResult = await threeLinkService.searchWithLinks('Hanuman');
 assert.deepStrictEqual(threeLinkResult.files[0].links, ['https://public.example.com/dl/first'],
     'only the first link per file is kept');
+
+// PublicDirect's real reply shape: its own profile link first in the text,
+// the download link in a button. The file must come back with the download
+// link, never the profile URL.
+const profileFirstClient = fakeClient({
+    searchMessages: searchMsgs,
+    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Share our bot https://t.me/PublicDirectFileToLinkBot', reply_markup: { rows: [{ buttons: [{ url: 'https://public.example.com/dl/abc123' }] }] } }] },
+});
+const profileFirstService = new TelegramMovieService({ createClient: () => profileFirstClient });
+const profileFirstResult = await profileFirstService.searchWithLinks('Hanuman');
+assert.deepStrictEqual(profileFirstResult.files[0].links, ['https://public.example.com/dl/abc123'],
+    'a reply leading with the bot profile link must still yield the download link');
 
 // A reply older than the forward (a previous file's links) is ignored,
 // even when it is still among the latest messages.
