@@ -137,6 +137,21 @@ function fileQuality(file) {
     return qualityOf(file.fileName) || qualityOf(file.caption);
 }
 
+/**
+ * Split a /tgmovie query into its wanted quality and title search terms.
+ * The quality token (480p/720p/1080p/2160p/4K) is found ANYWHERE in the
+ * query — it does not have to be the last word ("Eetha 2026 1080p 10Bit"
+ * wants 1080p, title "Eetha 2026 10Bit"). Everything else stays in the
+ * title. Returns { wanted, titleQuery }; wanted is null when the query
+ * carries no quality token.
+ */
+export function parseMovieQuery(query) {
+    const wanted = qualityOf(query);
+    let titleQuery = wanted ? String(query).replace(QUALITY_RE, '').replace(/\s+/g, ' ').trim() : String(query);
+    if (!titleQuery) titleQuery = String(query);
+    return { wanted, titleQuery };
+}
+
 const AUDIO_LANGS = {
     hindi: 'Hindi', hin: 'Hindi',
     english: 'English', eng: 'English',
@@ -624,9 +639,7 @@ export class TelegramMovieService {
         // Search by title only and match the quality in memory: when the
         // wanted quality is not in the channel, the available ones come
         // back instead of nothing.
-        const wanted = String(query).match(QUALITY_RE)?.[1]?.toLowerCase().replace('4k', '2160p') || null;
-        let titleQuery = wanted ? String(query).replace(QUALITY_RE, '').replace(/\s+/g, ' ').trim() : String(query);
-        if (!titleQuery) titleQuery = String(query);
+        const { wanted, titleQuery } = parseMovieQuery(query);
         const entries = await this._channelEntries(client, channel, titleQuery, 'main');
         let files = entries;
         let fellBack = false;

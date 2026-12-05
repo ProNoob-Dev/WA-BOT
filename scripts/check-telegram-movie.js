@@ -32,6 +32,7 @@ const {
     pickOnePerQuality,
     audioOf,
     formatSize,
+    parseMovieQuery,
 } = await import('../src/services/TelegramMovieService.js');
 const { findCommand } = await import('../src/commands/registry.js');
 const { COMMAND_HANDLERS } = await import('../src/controllers/CommandController.js');
@@ -181,6 +182,15 @@ assert.strictEqual(formatSize(1720350000), '1.6 GB');
 assert.strictEqual(formatSize(500), '500 B');
 assert.strictEqual(formatSize(null), null);
 assert.strictEqual(formatSize(0), null);
+
+// Quality is found ANYWHERE in the query, not only as the last word —
+// "Eetha 2026 1080p 10Bit" wants 1080p and keeps "10Bit" in the title.
+assert.deepStrictEqual(parseMovieQuery('Eetha 2026 1080p 10Bit'), { wanted: '1080p', titleQuery: 'Eetha 2026 10Bit' });
+assert.deepStrictEqual(parseMovieQuery('Rise of the Sword Queen 720p'), { wanted: '720p', titleQuery: 'Rise of the Sword Queen' });
+assert.deepStrictEqual(parseMovieQuery('1080p Eetha'), { wanted: '1080p', titleQuery: 'Eetha' });
+assert.deepStrictEqual(parseMovieQuery('Eetha 2026 4K HDR'), { wanted: '2160p', titleQuery: 'Eetha 2026 HDR' });
+assert.deepStrictEqual(parseMovieQuery('Lucifer S01'), { wanted: null, titleQuery: 'Lucifer S01' });
+assert.deepStrictEqual(parseMovieQuery('1080p'), { wanted: '1080p', titleQuery: '1080p' }, 'a query that is only a quality keeps the old behaviour');
 
 // 2. Service with a fake client --------------------------------------------
 // Limit detection: a throttling reply counts, a plain "please wait" does not.
@@ -337,6 +347,27 @@ const all720 = await four720Service.searchWithLinks('Mad Max 1979 720p', async (
 assert.strictEqual(all720.files.length, 4, '720p asked and four 720p files exist — all four come back');
 assert.strictEqual(all720.fellBack, false);
 assert.strictEqual(four720Client.calls.forwards.length, 4, 'each 720p file must be forwarded once');
+
+// Quality in the middle of the query: "Eetha 2026 1080p 10Bit" wants
+// 1080p, and the trailing "10Bit" stays in the title search.
+const eethaClient = fakeClient({
+    searchMessages: [
+        msg(1, 501, 'Eetha 2026 1080p 10Bit', 'Eetha.2026.1080p.10Bit.WEB-DL.mkv'),
+        msg(2, 502, 'Eetha 2026 720p', 'Eetha.2026.720p.WEB-DL.mkv'),
+    ],
+    botReplies: { PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')] },
+});
+const eethaService = new TelegramMovieService({ createClient: () => eethaClient });
+instantLinks(eethaService);
+let eethaTitle = null;
+const origChannelEntries = eethaService._channelEntries.bind(eethaService);
+eethaService._channelEntries = async (...a) => { eethaTitle = a[2]; return origChannelEntries(...a); };
+const eetha = await eethaService.searchWithLinks('Eetha 2026 1080p 10Bit', async () => {});
+assert.strictEqual(eetha.wantedQuality, '1080p', 'quality mid-query must be the wanted quality');
+assert.strictEqual(eethaTitle, 'Eetha 2026 10Bit', 'trailing descriptors after the quality must stay in the title search');
+assert.strictEqual(eetha.files.length, 1, 'only the 1080p file comes back');
+assert.ok(eetha.files[0].file.fileName.includes('1080p'));
+assert.strictEqual(eetha.fellBack, false);
 
 // A file whose name has no quality still matches when its caption does.
 const captionQualityClient = fakeClient({
@@ -557,6 +588,22 @@ assert.strictEqual(sent3.length, 1, 'no-quality query must send exactly one repl
 assert.ok(/quality/i.test(sent3[0].text), 'reply must ask for the quality');
 assert.ok(sent3[0].text.includes('720p'), 'reply must show an example with a quality');
 assert.strictEqual(noQualityClient.calls.forwards.length, 0, 'no-quality query must not forward anything');
+
+// Quality in the middle of the query must search, not ask for a quality.
+const sent3b = [];
+const sock3b = {
+    async sendMessage(chatId, content) {
+        sent3b.push({ chatId, text: content.text, edit: !!content.edit });
+        return { key: { id: 'x' } };
+    },
+};
+const midQualityService = new TelegramMovieService({ createClient: () => eethaClient });
+instantLinks(midQualityService);
+midQualityService.shortenUrl = async () => 'https://is.gd/abc123';
+await handleTgMovie(sock3b, 'chat1', 'owner@lid', ['Eetha', '2026', '1080p', '10Bit'], { telegramMovieService: midQualityService });
+assert.ok(sent3b.length > 0, 'mid-query quality must produce replies');
+assert.ok(!/Add the quality/i.test(sent3b.map((s) => s.text).join('\n')), 'mid-query quality must not ask for a quality');
+assert.ok(/Searching Universe Database/i.test(sent3b[0].text), 'mid-query quality must start a search');
 
 // Missing quality at the handler level — the available file comes back
 // with a note saying the wanted quality was not found.
