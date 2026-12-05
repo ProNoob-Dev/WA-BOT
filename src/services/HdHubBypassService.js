@@ -364,9 +364,14 @@ function bypassHubcdnFromHtml(html) {
     return [{ label: 'R2 ⚡', serverKey: 'r2', url: sanitizeUrl(target) }];
 }
 
-/** GDFlix page mirrors, classified by host — labels match what users see on the page. */
+/** GDFlix page mirrors, classified by host — labels match what users see on the page.
+ * The Instant host rotates (instant.busycdn → busycdn.instadl.rest →
+ * generate.foxcloud2.workers.dev in Nov 2026), so match the stable stems,
+ * not one host — a stale literal is exactly how Instant DL went missing. */
 function gdflixMirrorLabel(urlStr) {
-    if (/instant\.busycdn/i.test(urlStr)) return 'Instant ⚡';
+    if (/busycdn|instadl|foxcloud2/i.test(urlStr)) return 'Instant ⚡';
+    if (/pixeldrain/i.test(urlStr)) return 'PixelDrain';
+    if (/r2\.dev|\.cloudflarestorage\.com/i.test(urlStr)) return 'Cloud R2';
     if (/filesgram|tgredirect/i.test(urlStr)) return 'Telegram';
     if (/goflix\.sbs/i.test(urlStr)) return 'GoFile';
     if (/indexserver\.shop/i.test(urlStr)) return 'MGT Server';
@@ -375,24 +380,44 @@ function gdflixMirrorLabel(urlStr) {
     return '';
 }
 
-/** GDFlix /file/ HTML → pre-generated mirror links (returned alongside the Direct Download POST result; the whole set when the POST yields nothing). */
-function bypassGdflixFromHtml(html) {
-    const out = [];
-    const seen = new Set();
-    const push = (u) => {
+/** GDFlix /file/ HTML → pre-generated mirror links (returned alongside the Direct Download POST result; the whole set when the POST yields nothing).
+ * HTML comments are stripped first: disabled buttons live in comments (the R2
+ * /cflare/ link is commented out on files where R2 isn't offered) and must
+ * not leak into the result. Same-host /cloud/ buttons (Fast Cloud / ZipDisk)
+ * are relative hrefs — absolutized against the page URL. */
+export function bypassGdflixFromHtml(html, pageUrl = '') {
+    const clean = String(html || '').replace(/<!--[\s\S]*?-->/g, '');
+    const found = [];
+    const push = (index, u, label = '', serverKey = 'mirror') => {
         // Page HTML entity-encodes query separators (&amp;) — decode before parsing or the link breaks.
         u = sanitizeUrl(String(u).replace(/&amp;/g, '&'));
-        const label = gdflixMirrorLabel(u);
+        label = label || gdflixMirrorLabel(u);
         if (!label) return;
-        const k = u.replace(/[?#].*$/, '');
-        if (!seen.has(k)) {
-            seen.add(k);
-            out.push({ label, serverKey: 'mirror', url: u });
-        }
+        found.push({ index, label, serverKey, url: u });
     };
-    for (const m of html.matchAll(/(?:data-url|data-href|href)="(https?:[^"\s]+)"/gi)) push(m[1]);
-    for (const m of html.matchAll(/["'](https?:[^"'\s]*?(?:busycdn|filesgram|multiup|drivebot|tgredirect|goflix|indexserver)[^"'\s]*)["']/gi)) push(m[1]);
-    return out;
+    for (const m of clean.matchAll(/(?:data-url|data-href|href)="(https?:[^"\s]+)"/gi)) push(m.index, m[1]);
+    for (const m of clean.matchAll(/["'](https?:[^"'\s]*?(?:busycdn|filesgram|multiup|drivebot|tgredirect|goflix|indexserver|pixeldrain|r2\.dev|foxcloud2|instadl)[^"'\s]*)["']/gi)) push(m.index, m[1]);
+    // Fast Cloud / ZipDisk is a same-host endpoint (/cloud/<id>/<fileid>), not
+    // an absolute URL — the loops above never see it. (The R2 /cflare/
+    // endpoint only ever appears inside a comment; the live R2 button is a
+    // direct *.r2.dev link, caught above.)
+    if (pageUrl) {
+        for (const m of clean.matchAll(/(?:data-url|data-href|href)="(\/cloud\/[^"\s]+)"/gi)) {
+            try { push(m.index, new URL(m[1], pageUrl).href, 'Fast Cloud / ZipDisk', 'cloud'); } catch {}
+        }
+    }
+    // Page order: the same file can match twice (anchor href + JS string, or
+    // the PixelDrain ?embed iframe) — keep the first occurrence, preferring
+    // the clean URL over a query-string variant.
+    const byKey = new Map();
+    for (const c of found) {
+        const k = c.url.replace(/[?#].*$/, '');
+        const prev = byKey.get(k);
+        if (!prev) { byKey.set(k, c); continue; }
+        if (/\?/.test(prev.url) && !/\?/.test(c.url)) byKey.set(k, { ...c, index: prev.index });
+    }
+    return [...byKey.values()].sort((a, b) => a.index - b.index)
+        .map(({ label, serverKey, url }) => ({ label, serverKey, url }));
 }
 
 /** hubcloud.php URL from a /drive/ page's a#download anchor (or null). */
@@ -777,9 +802,33 @@ async function getGdflixPage(u, timeoutMs) {
 /** True when a fetched gdflix page is useless — a challenge page, or a
  * WAF/rate-limit junk page carrying neither the Direct Download key nor
  * any mirror link. The mirror host is worth one try for such a page. */
-function isUselessGdflixPage(html) {
+function isUselessGdflixPage(html, pageUrl = '') {
     if (!html || isCfChallengePage(html)) return true;
-    return !/formData\.append\("key"/.test(html) && bypassGdflixFromHtml(html).length === 0;
+    return !/formData\.append\("key"/.test(html) && bypassGdflixFromHtml(html, pageUrl).length === 0;
+}
+
+/** Follow a same-host /cloud/ (Fast Cloud / ZipDisk) link to its final host.
+ * The button href is a gdflix endpoint that redirects to the file host; the
+ * user gets the final URL when the hop succeeds, the gdflix URL otherwise
+ * (still the button's own working link). Never throws. */
+async function resolveGdflixCloudLinks(links, timeoutMs) {
+    for (const l of links) {
+        if (l.serverKey !== 'cloud') continue;
+        try {
+            const res = await axios.get(l.url, {
+                timeout: Math.min(timeoutMs, 7_000),
+                maxRedirects: 5,
+                maxContentLength: 3 * 1024 * 1024,
+                headers: DEFAULT_HEADERS,
+                validateStatus: () => true,
+                ...gdflixProxyOpts(),
+            });
+            const final = finalUrlOf(res, l.url);
+            if (final && hostOf(final) !== hostOf(l.url)) l.url = sanitizeUrl(final);
+        } catch {
+            // keep the gdflix URL — it is the button's own link
+        }
+    }
 }
 
 /** gdflix /file/ page → direct Google Drive link via its own "Direct Download" POST.
@@ -789,13 +838,13 @@ function isUselessGdflixPage(html) {
  * (it may not challenge this IP). Returns { links, title, size }. */
 async function bypassGdflix(urlStr, timeoutMs) {
     let page = await getGdflixPage(urlStr, timeoutMs);
-    if (!page || isUselessGdflixPage(page.html)) {
+    if (!page || isUselessGdflixPage(page.html, page.finalUrl)) {
         // Entry host challenged/dead (or serving junk) — try the mirror host directly.
         const mirrorUrl = gdflixMirrorUrl(urlStr);
         if (mirrorUrl) {
             logger.warn(`[HdHubBypass] gdflix entry host challenged/dead — trying mirror host ${hostOf(mirrorUrl)}`);
             const mp = await getGdflixPage(mirrorUrl, timeoutMs);
-            if (mp && !isUselessGdflixPage(mp.html)) {
+            if (mp && !isUselessGdflixPage(mp.html, mp.finalUrl)) {
                 page = mp;
                 noteGdflixHost(page.finalUrl);
                 logger.info(`[HdHubBypass] gdflix mirror host ${hostOf(page.finalUrl)} served the page`);
@@ -811,10 +860,11 @@ async function bypassGdflix(urlStr, timeoutMs) {
         return { links: [], title: '', size: '' };
     }
     const direct = await gdflixPost(page.html, page.finalUrl, timeoutMs);
-    const links = [...bypassGdflixFromHtml(page.html)];
+    const links = [...bypassGdflixFromHtml(page.html, page.finalUrl)];
     if (/^https?:\/\//i.test(direct)) {
         links.push({ label: 'Download', serverKey: 'gdrive', url: sanitizeUrl(direct) });
     }
+    await resolveGdflixCloudLinks(links, timeoutMs);
     return { links, title: gdflixTitleFromText(page.html), size: gdflixSizeFromHtml(page.html) };
 }
 
@@ -847,11 +897,12 @@ export async function resolveGdflixViaProxy(urlStr, timeoutMs) {
         // The mirrors live in the page HTML itself — return them even when
         // the key is missing or the Direct Download POST is blocked from
         // this server. Only the POST needs the key.
-        const links = [...bypassGdflixFromHtml(jinaHtml)];
+        const links = [...bypassGdflixFromHtml(jinaHtml, finalUrl || urlStr)];
         if (/formData\.append\("key"/.test(jinaHtml)) {
             const direct = await gdflixPost(jinaHtml, finalUrl || urlStr, proxyTimeout);
             if (direct) links.push({ label: 'Download', serverKey: 'gdrive', url: sanitizeUrl(direct) });
         }
+        await resolveGdflixCloudLinks(links, proxyTimeout);
         if (links.length) {
             noteGdflixHost(jinaHtml.match(/https?:\/\/([a-z0-9-]+\.gdflix\.io)/i)?.[0] || '');
             return { title: gdflixTitleFromText(jinaHtml), size: gdflixSizeFromHtml(jinaHtml), links };
