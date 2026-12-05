@@ -287,6 +287,8 @@ class AdminPanel {
     setDisconnected() {
         this.connectionStatus = 'disconnected';
         this.connectedPhone = null;
+        // A dead socket's QR must never be shown — scanning it always fails.
+        this.clearQR();
         this.lastActivity = new Date();
     }
 

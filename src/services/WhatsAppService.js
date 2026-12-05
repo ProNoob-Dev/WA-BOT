@@ -258,11 +258,18 @@ class WhatsAppService {
         const { state, saveCreds } = await useDatabaseAuthState(this.authDatabase);
         // WhatsApp rejects a stale client version with 405 — prefer the live
         // version WhatsApp itself serves, fall back to Baileys' pinned one.
+        // (fetchLatestWaWebVersion never throws — it returns isLatest:false
+        // with the pinned version, so log that instead of failing silently.)
         let version;
+        let isLatest = true;
         try {
-            ({ version } = await fetchLatestWaWebVersion());
+            ({ version, isLatest } = await fetchLatestWaWebVersion());
         } catch {
             ({ version } = await fetchLatestBaileysVersion());
+            isLatest = false;
+        }
+        if (!isLatest) {
+            logger.warn(`Live WhatsApp version fetch failed — using fallback ${version.join('.')}`);
         }
 
         const getMessage = async (key) => {
@@ -289,6 +296,9 @@ class WhatsAppService {
             emitOwnEvents: false,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 60000,
+            // Baileys gives later QRs only 20s by default — too short to
+            // scan. 60s each keeps every QR scannable for a full minute.
+            qrTimeout: 60000,
             keepAliveIntervalMs: 30000,
             retryRequestDelayMs: 150,
             maxMsgRetryCount: 3,
@@ -452,7 +462,11 @@ class WhatsAppService {
                 const statusCode = (lastDisconnect?.error instanceof Boom)
                     ? lastDisconnect.error.output.statusCode
                     : undefined;
-                const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+                // A 401 is only a real logout if we were actually logged in.
+                // While waiting for a QR scan there is no session yet, so a
+                // 401 is the server refusing a pairing attempt — transient,
+                // keep retrying instead of dying disconnected.
+                const shouldReconnect = statusCode !== DisconnectReason.loggedOut || !this.sock?.user?.id;
                 // Back off: reconnecting every 3s after a drop hammers WhatsApp
                 // and the socket never stays up long enough for a QR to appear.
                 this._reconnectAttempts = (this._reconnectAttempts || 0) + 1;
