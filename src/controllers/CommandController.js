@@ -123,6 +123,8 @@ import {
     handleTgLink,
     handleTgMovie,
     handlePendingTelegramInput,
+    handleLinkBots,
+    handleSetLinkBots,
 } from './handlers/telegramMovieHandlers.js';
 import {
     handleWarn,
@@ -869,6 +871,18 @@ export const COMMAND_HANDLERS = {
         void handleTgLink(sock, chatId, senderJid, ctx, originalMsg)
             .catch((err) => {
                 logger.error(`tglink handler error: ${err?.message || err}`);
+            });
+    },
+    linkbots: ({ sock, chatId, senderJid, originalMsg, ctx }) => {
+        void handleLinkBots(sock, chatId, senderJid, ctx, originalMsg)
+            .catch((err) => {
+                logger.error(`linkbots handler error: ${err?.message || err}`);
+            });
+    },
+    setlinkbots: ({ sock, chatId, senderJid, args, originalMsg, ctx }) => {
+        void handleSetLinkBots(sock, chatId, senderJid, args, ctx, originalMsg)
+            .catch((err) => {
+                logger.error(`setlinkbots handler error: ${err?.message || err}`);
             });
     },
     upcoming: ({ sock, chatId, senderJid, originalMsg, ctx }) => {

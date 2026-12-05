@@ -26,7 +26,7 @@ import { startNewsScheduler } from './src/utils/newsScheduler.js';
 import { startGithubScheduler } from './src/utils/githubScheduler.js';
 import { startAwesomeScheduler } from './src/utils/awesomeScheduler.js';
 import MovieController from './src/controllers/MovieController.js';
-import { TelegramMovieService } from './src/services/TelegramMovieService.js';
+import { TelegramMovieService, LINK_BOTS_SETTINGS_KEY } from './src/services/TelegramMovieService.js';
 import GitHubTrendingController from './src/controllers/GitHubTrendingController.js';
 import GitHubTrendingDatabase from './src/models/GitHubTrendingDatabase.js';
 import AwesomeListsController from './src/controllers/AwesomeListsController.js';
@@ -258,6 +258,12 @@ class WhatsAppCourseBot {
 
             // Telegram movie search — lazy gramJS user client (logs in via /tglink).
             this.telegramMovieService = new TelegramMovieService();
+            // Restore a /tgmovie link-bot order saved via /setlinkbots — survives redeploys.
+            const savedLinkBots = await this.botSettings.getJson(LINK_BOTS_SETTINGS_KEY, null);
+            if (Array.isArray(savedLinkBots) && savedLinkBots.length) {
+                this.telegramMovieService.setLinkBots(savedLinkBots);
+                logger.info(`🔗 Restored saved /tgmovie link-bot order: ${this.telegramMovieService.linkBots.join(', ')}`);
+            }
 
             // Self-ping: hit our own public URL so free-tier hosts (Koyeb/Render)
             // see inbound traffic and never scale the instance to zero.
