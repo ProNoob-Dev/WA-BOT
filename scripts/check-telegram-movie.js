@@ -114,7 +114,7 @@ const instantLinks = (svc) => {
 
 const linkReply = (url) => ({
     id: 50, date: 9999999999, message: 'Here is your file, tap below',
-    reply_markup: { rows: [{ buttons: [{ url }] }] },
+    replyMarkup: { rows: [{ buttons: [{ url }] }] },
 });
 const limitReply = { id: 51, date: 9999999999, message: 'Sorry, you have reached the limit of 2 links per minute. Try again later.' };
 
@@ -138,7 +138,7 @@ assert.deepStrictEqual(
 assert.deepStrictEqual(
     extractUrlsFromMessage({
         message: 'Tap below to download',
-        reply_markup: {
+        replyMarkup: {
             rows: [{ buttons: [
                 { className: 'KeyboardButtonUrl', text: 'Download', url: 'https://cdn.example.com/dl/1' },
                 { className: 'KeyboardButtonUrl', text: 'Watch', url: 'https://cdn.example.com/watch/1' },
@@ -147,6 +147,34 @@ assert.deepStrictEqual(
     }),
     ['https://cdn.example.com/dl/1', 'https://cdn.example.com/watch/1'],
     'inline button links must be picked up',
+);
+// PublicDirect's real reply shape: no URL in the text at all, the link only
+// in Download/Watch inline buttons — the Download button must be the one taken.
+assert.deepStrictEqual(
+    extractUrlsFromMessage({
+        message: 'Your Link Generated!',
+        replyMarkup: {
+            rows: [{ buttons: [
+                { className: 'KeyboardButtonUrl', text: 'Download', url: 'https://cdn.example.com/dl/1' },
+                { className: 'KeyboardButtonUrl', text: 'Watch', url: 'https://cdn.example.com/watch/1' },
+            ] }],
+        },
+    }),
+    ['https://cdn.example.com/dl/1', 'https://cdn.example.com/watch/1'],
+    'a button-only reply must yield the Download button link',
+);
+assert.deepStrictEqual(
+    extractUrlsFromMessage({
+        message: 'Your Link Generated!',
+        replyMarkup: {
+            rows: [{ buttons: [
+                { className: 'KeyboardButtonUrl', text: 'Watch', url: 'https://cdn.example.com/watch/1' },
+                { className: 'KeyboardButtonUrl', text: 'Download', url: 'https://cdn.example.com/dl/1' },
+            ] }],
+        },
+    }),
+    ['https://cdn.example.com/dl/1', 'https://cdn.example.com/watch/1'],
+    'the Download button must win even when Watch is listed first',
 );
 assert.deepStrictEqual(
     extractUrlsFromMessage({ message: 'nothing here' }),
@@ -168,7 +196,7 @@ assert.deepStrictEqual(
     extractUrlsFromMessage({
         message: 'Here is your file',
         entities: [{ className: 'MessageEntityTextUrl', url: 'https://t.me/PublicDirectFileToLinkBot' }],
-        reply_markup: { rows: [{ buttons: [{ url: 'https://cdn.example.com/dl/1' }] }] },
+        replyMarkup: { rows: [{ buttons: [{ url: 'https://cdn.example.com/dl/1' }] }] },
     }),
     ['https://cdn.example.com/dl/1'],
     'a t.me profile TextUrl must be skipped in favour of the button link',
@@ -286,12 +314,27 @@ assert.deepStrictEqual(threeLinkResult.files[0].links, ['https://public.example.
 // link, never the profile URL.
 const profileFirstClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Share our bot https://t.me/PublicDirectFileToLinkBot', reply_markup: { rows: [{ buttons: [{ url: 'https://public.example.com/dl/abc123' }] }] } }] },
+    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Share our bot https://t.me/PublicDirectFileToLinkBot', replyMarkup: { rows: [{ buttons: [{ url: 'https://public.example.com/dl/abc123' }] }] } }] },
 });
 const profileFirstService = new TelegramMovieService({ createClient: () => profileFirstClient });
 const profileFirstResult = await profileFirstService.searchWithLinks('Hanuman');
 assert.deepStrictEqual(profileFirstResult.files[0].links, ['https://public.example.com/dl/abc123'],
     'a reply leading with the bot profile link must still yield the download link');
+
+// PublicDirect's button-only reply: "Your Link Generated!" with no URL in
+// the text, the link only in Download/Watch buttons. The file must come
+// back with the Download button link from the first bot, not fall through.
+const buttonOnlyClient = fakeClient({
+    searchMessages: searchMsgs,
+    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Your Link Generated!', replyMarkup: { rows: [{ buttons: [
+        { className: 'KeyboardButtonUrl', text: 'Download', url: 'https://public.example.com/dl/abc123' },
+        { className: 'KeyboardButtonUrl', text: 'Watch', url: 'https://public.example.com/watch/abc123' },
+    ] }] } }] },
+});
+const buttonOnlyService = new TelegramMovieService({ createClient: () => buttonOnlyClient });
+const buttonOnlyResult = await buttonOnlyService.searchWithLinks('Hanuman');
+assert.deepStrictEqual(buttonOnlyResult.files[0].links, ['https://public.example.com/dl/abc123'],
+    'a button-only reply must yield the Download button link from the first bot');
 
 // A reply older than the forward (a previous file's links) is ignored,
 // even when it is still among the latest messages.

@@ -88,12 +88,20 @@ export function extractUrlsFromMessage(message) {
             found.push(String(entity.url));
         }
     }
-    const rows = message?.reply_markup?.rows || [];
+    // gramJS names it replyMarkup (camelCase) — reply_markup is always
+    // undefined on real messages, so button-only replies (PublicDirect puts
+    // its link only in Download/Watch buttons) used to yield no link at all.
+    const rows = message?.replyMarkup?.rows || [];
+    const buttons = [];
     for (const row of rows) {
         for (const button of row?.buttons || []) {
-            if (button?.url) found.push(String(button.url));
+            if (button?.url) buttons.push(button);
         }
     }
+    // "Download" first — it is the file link; "Watch" is streaming.
+    const isDownload = (b) => /download/i.test(b.text || '');
+    buttons.sort((a, b) => Number(isDownload(b)) - Number(isDownload(a)));
+    for (const button of buttons) found.push(String(button.url));
     // A bot's own profile link (PublicDirect's reply leads with one) is never
     // a download link — drop it so the real link is the one taken.
     return [...new Set(found)].filter((u) => !TG_PROFILE_RE.test(u));
