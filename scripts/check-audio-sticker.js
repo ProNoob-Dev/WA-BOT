@@ -239,14 +239,31 @@ if (!fs.existsSync(danceClip)) {
     try {
         const stickerPath = path.join(tmp, 'out.webp');
         const audioPath = path.join(tmp, 'out.ogg');
-        await controller._renderStandardSticker(danceClip, stickerPath, 'crop');
+        // Combined audio-sticker render: ONE ffmpeg run for WebP + audio
+        // (the /astk speed fix — was two sequential runs, ~15s on the
+        // CPU-starved free instance). 448x448 at 8fps, still sharp on a
+        // phone and well under the 500KB cap.
+        await controller._renderAudioStickerStandard(danceClip, stickerPath, audioPath, 5);
         const webp = fs.readFileSync(stickerPath);
         assert.ok(isValidWebpBuffer(webp), 'rendered sticker must be WebP');
         assert.ok(webp.includes(Buffer.from('ANIM')), 'rendered sticker must be animated');
         const { default: sharp } = await import('sharp');
         const meta = await sharp(webp).metadata();
-        assert.strictEqual(meta.width, 512);
-        assert.strictEqual(meta.height, 512);
+        assert.strictEqual(meta.width, 448);
+        assert.strictEqual(meta.height, 448);
+        assert.ok(webp.length <= 480 * 1024, `audio sticker must fit WhatsApp's 500KB cap, got ${webp.length}`);
+        const oggCombined = fs.readFileSync(audioPath);
+        assert.strictEqual(oggCombined.subarray(0, 4).toString('ascii'), 'OggS');
+        assert.ok(oggCombined.includes(Buffer.from('OpusHead')), 'combined audio must be Opus in Ogg');
+
+        // Plain /sticker render is unchanged (still 512x512).
+        await controller._renderStandardSticker(danceClip, stickerPath, 'crop');
+        const webpStd = fs.readFileSync(stickerPath);
+        assert.ok(isValidWebpBuffer(webpStd), 'rendered sticker must be WebP');
+        assert.ok(webpStd.includes(Buffer.from('ANIM')), 'rendered sticker must be animated');
+        const metaStd = await sharp(webpStd).metadata();
+        assert.strictEqual(metaStd.width, 512);
+        assert.strictEqual(metaStd.height, 512);
 
         // circle audio sticker: same clip, round mask, still 512x512 animated
         const circlePath = path.join(tmp, 'circle.webp');
