@@ -22,6 +22,11 @@ const MEDIA_AS_VIDEO_BYTES = 60 * 1024 * 1024;
 // "⏳ Fetching…" status sit forever; bail with a friendly error instead.
 const SNAPSAVE_TIMEOUT_MS = 30_000;
 
+// SaveReel is our own Instagram resolver (Cloudflare Worker). It answers in
+// ~1s where snapsave hangs, so it runs first; snapsave stays as the fallback.
+const SAVEREEL_URL = (process.env.SAVEREEL_URL || 'https://savereel.genuinetv.workers.dev').replace(/\/$/, '');
+const SAVEREEL_TIMEOUT_MS = 15_000;
+
 /**
  * Resolvers return `[{ url, type, gif? }]`. A resolver that throws — or returns
  * nothing usable — hands over to the next one in the chain.
@@ -39,6 +44,33 @@ async function snapsaveResolver(url) {
     return result.data?.media || [];
 }
 snapsaveResolver.resolverName = 'snapsave';
+export { snapsaveResolver };
+
+/**
+ * Our own SaveReel resolver: POST /api/search with the Instagram URL, map its
+ * items ({ kind, href }) to the chain's { url, type } shape. The href is
+ * SaveReel's signed /api/dl proxy, so the media download step works unchanged.
+ */
+async function savereelResolver(url) {
+    const form = new FormData();
+    form.set('q', url);
+    const response = await fetch(`${SAVEREEL_URL}/api/search`, {
+        method: 'POST',
+        body: form,
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(SAVEREEL_TIMEOUT_MS),
+    });
+    const body = await response.json().catch(() => null);
+    if (!body?.ok) {
+        throw new Error(body?.message || `SaveReel answered ${response.status}.`);
+    }
+    const items = body.result?.items ?? [];
+    return items
+        .filter((item) => item?.href && (item.kind === 'video' || item.kind === 'image'))
+        .map((item) => ({ url: item.href, type: item.kind }));
+}
+savereelResolver.resolverName = 'savereel';
+export { savereelResolver };
 
 async function twitterApiResolver(url) {
     return fetchTwitterMedia(url);
@@ -172,7 +204,7 @@ async function handleMediaDownload(sock, chatId, args, quotedMessage, opts) {
         isSupported,
         fileNamePrefix,
         logLabel,
-        resolvers = [snapsaveResolver],
+        resolvers = [savereelResolver, snapsaveResolver],
     } = opts;
 
     if (requireCommandArgs && !args.length) {

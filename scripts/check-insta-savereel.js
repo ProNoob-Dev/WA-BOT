@@ -1,0 +1,49 @@
+/**
+ * Self-check: /insta resolver chain — SaveReel first, snapsave fallback.
+ *
+ * snapsave (the old only resolver) hangs past its 30s timeout on some reels,
+ * so /insta answered "Could not fetch media. Upstream media service timed
+ * out" (6 Dec 2026, reel Dgg-Bvqy00o). SaveReel resolves the same reel in
+ * ~1s, so it runs first and snapsave stays as the fallback.
+ *
+ * Live test: calls the real savereelResolver with the reel URL, asserts it
+ * returns the video fast, and verifies the returned URL serves a real MP4.
+ *
+ * NOTE: the full handleInsta end-to-end cannot run on this VM — the VM's
+ * egress proxy breaks axios (Node rejects the Host header axios sets for
+ * proxied requests) while fetch works fine through it. The bot runs on Koyeb
+ * with no proxy, where the shared axios download works. So this check tests
+ * the resolver (the fix) and the media URL directly, and skips the axios
+ * download step that the VM cannot exercise.
+ *
+ * Run: node scripts/check-insta-savereel.js
+ */
+import assert from 'node:assert/strict';
+import { savereelResolver } from '../src/controllers/handlers/instaHandlers.js';
+
+const REEL_URL = 'https://www.instagram.com/reel/Dgg-Bvqy00o/?avpt=dmM4MTc1N3BlYWUz';
+
+const start = Date.now();
+const media = await savereelResolver(REEL_URL);
+const elapsed = Date.now() - start;
+
+assert.ok(Array.isArray(media) && media.length >= 1, 'savereel must return media');
+assert.ok(media.some((m) => m.type === 'video' && m.url), 'expected a video URL');
+assert.ok(elapsed < 15_000, `must resolve before the 15s SaveReel timeout (took ${elapsed}ms)`);
+
+const videoUrl = media.find((m) => m.type === 'video').url;
+assert.match(videoUrl, /^https:\/\/savereel\.genuinetv\.workers\.dev\/api\/dl\?u=/, 'video must come from SaveReel download proxy');
+
+// The returned URL must serve a real MP4. Fetch just the first bytes with a
+// Range request (HEAD is rejected by the proxy, GET of the whole file hangs
+// the process). Cancel the body right after headers arrive.
+const res = await fetch(videoUrl, {
+    headers: { Range: 'bytes=0-1023' },
+    signal: AbortSignal.timeout(15_000),
+});
+assert.ok(res.ok || res.status === 206, `media URL must answer 200/206, got ${res.status}`);
+assert.match(res.headers.get('content-type') || '', /video\/mp4/, 'media must be an MP4');
+await res.body?.cancel().catch(() => {});
+
+console.log(`OK — SaveReel resolved the reel in ${(elapsed / 1000).toFixed(1)}s, video URL serves MP4.`);
+process.exit(0);
