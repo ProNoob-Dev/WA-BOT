@@ -27,7 +27,7 @@
     "@lottiefiles/dotlottie-web": "^0.79.2",
     "@napi-rs/canvas": "^1.0.0",
     "axios": "^1.6.5",
-    "baileys": "7.0.2",
+    "baileys": "7.1.0",
     "bullmq": "^6.0.8",
     "cheerio": "^1.2.0",
     "dotenv": "^16.4.1",
