@@ -350,30 +350,9 @@ const staleResult = await staleService.searchWithLinks('Hanuman');
 assert.deepStrictEqual(staleResult.files[0].links, ['https://public.example.com/dl/fresh'],
     'an older reply must not stand in for this forward');
 
-// Shortening: a working shortener returns the short link, a failing one
-// falls through to the next, and a dead shortener returns the original —
-// a link is never lost to the shortener.
-const realFetch = globalThis.fetch;
-globalThis.fetch = async (endpoint) => ({
-    text: async () => (String(endpoint).includes('ulvis') ? 'https://ulvis.net/abc123' : 'https://is.gd/abc123'),
-});
-assert.strictEqual(
-    await service.shortenUrl('https://plgb.koyeb.app/t/dl/AAAAACXF1uBT0TMHAAAeqAA/dn5RMylJhFAZcMyrODSaXL50fgRKjayjS_j4rzWQaUY'),
-    'https://ulvis.net/abc123',
-);
-globalThis.fetch = async (endpoint) => ({
-    text: async () => (String(endpoint).includes('ulvis') ? 'Error: Domain not allowed' : 'https://is.gd/abc123'),
-});
-assert.strictEqual(
-    await service.shortenUrl('https://f2l.reaperzclub.dpdns.org/xp169s9?hash=AgADph&dl=1'),
-    'https://is.gd/abc123',
-);
-globalThis.fetch = async () => { throw new Error('no network'); };
-assert.strictEqual(
-    await service.shortenUrl('https://f2l.reaperzclub.dpdns.org/xp169s9?hash=AgADph&dl=1'),
-    'https://f2l.reaperzclub.dpdns.org/xp169s9?hash=AgADph&dl=1',
-);
-globalThis.fetch = realFetch;
+// No shortening: /tgmovie sends the link-bot URLs as-is — the handler
+// must put the raw link in the message, never a shortener's version.
+// (The shortenUrl method was removed with the feature; see handler test.)
 // must go to the next bot, and no link may be sent twice.
 const fallbackClient = fakeClient({
     searchMessages: searchMsgs,
@@ -587,14 +566,13 @@ const sock = {
         return { key: { id: 'x' } };
     },
 };
-service.shortenUrl = async () => 'https://is.gd/abc123';
 await handleTgMovie(sock, 'chat1', 'owner@lid', ['Hanuman', '720p'], { telegramMovieService: service });
 const fresh = sent.filter((s) => !s.edit);
 assert.strictEqual(fresh.length, 1, 'only one fresh message — everything else must be an edit of it');
 assert.ok(fresh[0].text.includes('Searching Universe Database for *Hanuman 720p*'), 'first message must name Universe Database');
 const finalText = sent.at(-1)?.text || '';
 assert.ok(finalText.includes('Hanu-Man.2024.720p.mkv'), 'final message must list the 720p file');
-assert.ok(finalText.includes('https://is.gd/abc123'), 'final message must include the shortened link');
+assert.ok(finalText.includes('https://public.example.com/dl/abc123'), 'final message must include the direct link, not a shortened one');
 assert.ok(finalText.includes('💾 12.1 KB'), 'final message must show the file size');
 assert.ok(/Sent all links/.test(finalText), 'final message must say all links were sent');
 
@@ -605,7 +583,6 @@ const audioClient = fakeClient({
 });
 const audioService = new TelegramMovieService({ createClient: () => audioClient });
 instantLinks(audioService);
-audioService.shortenUrl = async () => 'https://is.gd/abc123';
 const sent5 = [];
 const sock5 = {
     async sendMessage(chatId, content) {
@@ -654,7 +631,6 @@ const sock3b = {
 };
 const midQualityService = new TelegramMovieService({ createClient: () => eethaClient });
 instantLinks(midQualityService);
-midQualityService.shortenUrl = async () => 'https://is.gd/abc123';
 await handleTgMovie(sock3b, 'chat1', 'owner@lid', ['Eetha', '2026', '1080p', '10Bit'], { telegramMovieService: midQualityService });
 assert.ok(sent3b.length > 0, 'mid-query quality must produce replies');
 assert.ok(!/Add the quality/i.test(sent3b.map((s) => s.text).join('\n')), 'mid-query quality must not ask for a quality');
@@ -671,7 +647,6 @@ const sock4 = {
 };
 const fallbackHandlerService = new TelegramMovieService({ createClient: () => only1080Client });
 instantLinks(fallbackHandlerService);
-fallbackHandlerService.shortenUrl = async () => 'https://is.gd/abc123';
 await handleTgMovie(sock4, 'chat1', 'owner@lid', ['Hanuman', '720p'], { telegramMovieService: fallbackHandlerService });
 const fallbackText = sent4.at(-1)?.text || '';
 assert.ok(fallbackText.includes('Hanu-Man.2024.1080p.mkv'), 'fallback reply must list the available 1080p file');

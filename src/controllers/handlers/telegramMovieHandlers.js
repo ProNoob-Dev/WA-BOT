@@ -121,8 +121,7 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
             const size = formatSize(file.size);
             if (size) messageText += `\n💾 ${size}`;
             if (links.length) {
-                const shortLinks = await Promise.all(links.map((u) => service.shortenUrl(u)));
-                messageText += `\n${shortLinks.map((u) => `🔗 ${u}`).join('\n')}`;
+                messageText += `\n${links.map((u) => `🔗 ${u}`).join('\n')}`;
             } else messageText += '\n_No link back yet — every link bot was busy or silent. Try again in a bit._';
             await refresh();
         }, async (total, info) => {
