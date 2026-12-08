@@ -302,7 +302,10 @@ assert.deepStrictEqual(result.files[1].links, ['https://public.example.com/dl/ab
 // (download + watch + mirror) sends just the download link on.
 const threeLinkClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/first Watch https://public.example.com/watch/second Mirror https://public.example.com/dl/third' }] },
+    botReplies: {
+        FileToLinkNTXBot: () => [{ id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/first Watch https://public.example.com/watch/second Mirror https://public.example.com/dl/third' }],
+        PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/first Watch https://public.example.com/watch/second Mirror https://public.example.com/dl/third' }],
+    },
 });
 const threeLinkService = new TelegramMovieService({ createClient: () => threeLinkClient });
 const threeLinkResult = await threeLinkService.searchWithLinks('Hanuman');
@@ -314,7 +317,10 @@ assert.deepStrictEqual(threeLinkResult.files[0].links, ['https://public.example.
 // link, never the profile URL.
 const profileFirstClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Share our bot https://t.me/PublicDirectFileToLinkBot', replyMarkup: { rows: [{ buttons: [{ url: 'https://public.example.com/dl/abc123' }] }] } }] },
+    botReplies: {
+        FileToLinkNTXBot: () => [{ id: 50, date: 9999999999, message: 'Share our bot https://t.me/FileToLinkNTXBot', replyMarkup: { rows: [{ buttons: [{ url: 'https://public.example.com/dl/abc123' }] }] } }],
+        PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Share our bot https://t.me/PublicDirectFileToLinkBot', replyMarkup: { rows: [{ buttons: [{ url: 'https://public.example.com/dl/abc123' }] }] } }],
+    },
 });
 const profileFirstService = new TelegramMovieService({ createClient: () => profileFirstClient });
 const profileFirstResult = await profileFirstService.searchWithLinks('Hanuman');
@@ -326,10 +332,16 @@ assert.deepStrictEqual(profileFirstResult.files[0].links, ['https://public.examp
 // back with the Download button link from the first bot, not fall through.
 const buttonOnlyClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Your Link Generated!', replyMarkup: { rows: [{ buttons: [
-        { className: 'KeyboardButtonUrl', text: 'Download', url: 'https://public.example.com/dl/abc123' },
-        { className: 'KeyboardButtonUrl', text: 'Watch', url: 'https://public.example.com/watch/abc123' },
-    ] }] } }] },
+    botReplies: {
+        FileToLinkNTXBot: () => [{ id: 50, date: 9999999999, message: 'Your Link Generated!', replyMarkup: { rows: [{ buttons: [
+            { className: 'KeyboardButtonUrl', text: 'Download', url: 'https://public.example.com/dl/abc123' },
+            { className: 'KeyboardButtonUrl', text: 'Watch', url: 'https://public.example.com/watch/abc123' },
+        ] }] } }],
+        PublicDirectFileToLinkBot: () => [{ id: 50, date: 9999999999, message: 'Your Link Generated!', replyMarkup: { rows: [{ buttons: [
+            { className: 'KeyboardButtonUrl', text: 'Download', url: 'https://public.example.com/dl/abc123' },
+            { className: 'KeyboardButtonUrl', text: 'Watch', url: 'https://public.example.com/watch/abc123' },
+        ] }] } }],
+    },
 });
 const buttonOnlyService = new TelegramMovieService({ createClient: () => buttonOnlyClient });
 const buttonOnlyResult = await buttonOnlyService.searchWithLinks('Hanuman');
@@ -340,10 +352,16 @@ assert.deepStrictEqual(buttonOnlyResult.files[0].links, ['https://public.example
 // even when it is still among the latest messages.
 const staleClient = fakeClient({
     searchMessages: searchMsgs,
-    botReplies: { PublicDirectFileToLinkBot: () => [
-        { id: 5, date: 9999999999, message: 'Download https://stale.example.com/old' },
-        { id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/fresh' },
-    ] },
+    botReplies: {
+        FileToLinkNTXBot: () => [
+            { id: 5, date: 9999999999, message: 'Download https://stale.example.com/old' },
+            { id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/fresh' },
+        ],
+        PublicDirectFileToLinkBot: () => [
+            { id: 5, date: 9999999999, message: 'Download https://stale.example.com/old' },
+            { id: 50, date: 9999999999, message: 'Download https://public.example.com/dl/fresh' },
+        ],
+    },
 });
 const staleService = new TelegramMovieService({ createClient: () => staleClient });
 const staleResult = await staleService.searchWithLinks('Hanuman');
@@ -357,9 +375,10 @@ assert.deepStrictEqual(staleResult.files[0].links, ['https://public.example.com/
 const fallbackClient = fakeClient({
     searchMessages: searchMsgs,
     botReplies: {
-        PublicDirectFileToLinkBot: (forwards) => (forwards <= 1
+        FileToLinkNTXBot: (forwards) => (forwards <= 1
             ? [linkReply('https://public.example.com/dl/xyz789')]
             : [limitReply]),
+        PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/abc123')],
         cinebox_node1_2gv6_bot: () => [linkReply('https://public.example.com/dl/abc123')],
     },
 });
@@ -369,12 +388,12 @@ const fallbackResult = await fallbackService.searchWithLinks('Hanuman', async (e
     streamed.push(entry);
 });
 assert.strictEqual(streamed.length, 2, 'onFile must fire once per file, as each finishes');
-assert.strictEqual(streamed[0].bot, 'PublicDirectFileToLinkBot');
-assert.strictEqual(streamed[1].bot, 'cinebox_node1_2gv6_bot', 'throttled bot must fall through to the next one');
+assert.strictEqual(streamed[0].bot, 'FileToLinkNTXBot');
+assert.strictEqual(streamed[1].bot, 'PublicDirectFileToLinkBot', 'throttled bot must fall through to the next one');
 assert.deepStrictEqual(streamed[1].links, ['https://public.example.com/dl/abc123']);
 assert.strictEqual(fallbackClient.calls.forwards.length, 3, 'file 1 -> bot 1, file 2 -> bot 1 (limited) -> bot 2');
 assert.ok(
-    (fallbackService._limitedUntil.get('PublicDirectFileToLinkBot') || 0) > Date.now() + 100_000,
+    (fallbackService._limitedUntil.get('FileToLinkNTXBot') || 0) > Date.now() + 100_000,
     'a throttled bot must stay out for the 2-minute cooldown',
 );
 const allLinks = fallbackResult.files.flatMap((f) => f.links);
