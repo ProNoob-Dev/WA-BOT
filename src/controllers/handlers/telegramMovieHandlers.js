@@ -88,12 +88,13 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
     const mc = ctx.movieController;
     let limitPhone = '';
     let unlimited = false;
+    let count = 0;
     if (mc) {
         try {
             const userId = await mc._resolvePhoneNumber(sock, chatId, senderJid);
             limitPhone = normalizePhoneNumber(userId);
             unlimited = await mc.isUnlimitedUser(userId);
-            const count = unlimited ? 0 : await mc.getUserSearchCount(limitPhone);
+            count = unlimited ? 0 : await mc.getUserSearchCount(limitPhone);
             if (!unlimited && count >= DAILY_LIMIT) {
                 await send(sock, chatId, formatLimitReached(), originalMsg);
                 return;
@@ -152,6 +153,14 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
         try { await mc.incrementSearchCount(limitPhone); } catch (err) {
             logger.warn(`tgmovie count increment failed: ${err?.message || err}`);
         }
+    }
+    // Same remaining-count footer as /movie (/search), so the user can see
+    // their daily limit. `count` was read before this search, so -1 is the
+    // search that just ran. Skipped when the controller is absent (fail open).
+    if (mc && limitPhone) {
+        messageText += unlimited
+            ? '\n\n⭐ _Unlimited searches (Premium/Staff)_'
+            : `\n\n🔢 _Searches left today: *${Math.max(0, DAILY_LIMIT - count - 1)}* / ${DAILY_LIMIT}_`;
     }
     await refresh();
 }

@@ -576,6 +576,25 @@ assert.ok(finalText.includes('https://public.example.com/dl/abc123'), 'final mes
 assert.ok(finalText.includes('💾 12.1 KB'), 'final message must show the file size');
 assert.ok(/Sent all links/.test(finalText), 'final message must say all links were sent');
 
+// Same remaining-count footer as /movie (/search): with 1 of 5 searches
+// already used, this search leaves 3.
+const fakeMovieController = {
+    async _resolvePhoneNumber() { return '918830285258'; },
+    async isUnlimitedUser() { return false; },
+    async getUserSearchCount() { return 1; },
+    async incrementSearchCount() {},
+};
+const sentLimit = [];
+const sockLimit = {
+    async sendMessage(chatId, content) {
+        sentLimit.push({ chatId, text: content.text, edit: !!content.edit });
+        return { key: { id: 'x' } };
+    },
+};
+await handleTgMovie(sockLimit, 'chat1', 'owner@lid', ['Hanuman', '720p'], { telegramMovieService: service, movieController: fakeMovieController });
+const limitText = sentLimit.at(-1)?.text || '';
+assert.ok(limitText.includes('Searches left today: *3* / 5'), 'final message must show the remaining daily limit like /search does');
+
 // Each result shows its audio and size.
 const audioClient = fakeClient({
     searchMessages: [msg(1, 501, 'Mad Max 1979 Hin Eng Esub 720p', 'Mad.Max.1979.Hin.Eng.Esub.720p.BluRay.mkv')],
