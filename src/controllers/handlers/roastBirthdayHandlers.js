@@ -13,6 +13,7 @@ const ROAST_USAGE =
     'Send your resume PDF here *with* `/roast` as the caption.\n' +
     '(Replying `/roast` to an old file often fails — WhatsApp strips the bytes.)\n\n' +
     'You get: roast score /100, what works, what gets roasted, and a fix list.\n\n' +
+    'Then send the improved PDF with /roast again — I compare it with the last one and keep roasting till you cross 85/100.\n\n' +
     '_PDF / DOCX / TXT up to 8 MB._';
 
 /**
@@ -52,9 +53,16 @@ export async function handleRoast({ sock, chatId, senderJid, originalMsg, pushNa
             bypassLimit,
         });
 
+        // The loop: under 85 the user keeps sending improved PDFs; the
+        // footer tells them exactly where they stand and what to do next.
+        const crossed = result.score != null && result.score > 85;
         const footer =
             `\n\n_Grilled by ${result.provider}/${result.model}_` +
-            `\n_Another one? Send a fresh PDF with /roast._`;
+            (crossed
+                ? '\n🎉 *You crossed 85 — recruiter-ready!* No more roasts needed. Go get the interview.'
+                : result.isFollowUp
+                    ? `\n📈 *${result.prevScore} → ${result.score ?? '?'}.* Improved it more? Send the new PDF with /roast — I'll compare again. We keep going till 85+.`
+                    : '\n_Fixed things? Send the improved PDF with /roast — I compare it with this one and keep roasting till you cross 85._');
         await safeSendMessage(
             sock,
             chatId,

@@ -18,6 +18,13 @@ import { getTodayDateStrIST } from '../utils/dateIST.js';
 import AssistLlmRouter from './AssistLlmRouter.js';
 
 const MAX_PDF_BYTES = 8 * 1024 * 1024;
+// Improvement loop: keep re-roasting the fixed resume till it scores above this.
+const TARGET_SCORE = 85;
+// First roast + up to 5 improvement rounds per IST day (the fresh-roast daily
+// limit still guards brand-new roasts — see roastText).
+const MAX_ROASTS_PER_DAY = 6;
+// Previous resume text kept for comparison (the new one is sent in full).
+const PREV_RESUME_CHARS = 4000;
 
 const SYSTEM_PROMPT = [
     'You are "Roast Master", a senior technical recruiter who reviews resumes of Indian college students.',
@@ -41,9 +48,9 @@ const SYSTEM_PROMPT = [
     '_Verdict:_ <one funny closing line + one encouraging line>',
 ].join('\n');
 
-function userBlock(resumeText, displayName) {
+function userBlock(resumeText, displayName, prev = null) {
     const trimmed = String(resumeText || '').slice(0, 24_000);
-    return [
+    const roastBlock = [
         `Roast this resume. The candidate's name (if present) is "${displayName || 'unknown'}".`,
         'Score honestly: 90+ means recruiter-ready, 60-75 is a typical student resume, below 40 needs a rewrite.',
         'If the text looks like it is not a resume at all, say so in the verdict line and score it 0-10.',
@@ -51,6 +58,26 @@ function userBlock(resumeText, displayName) {
         '--- RESUME TEXT START ---',
         trimmed,
         '--- RESUME TEXT END ---',
+    ];
+    if (!prev) return roastBlock.join('\n');
+    // Improvement round: compare against the previous version, don't start over.
+    return [
+        `This is an IMPROVED version of the same resume — the candidate fixed things after your last roast (previous score ${prev.score}/100).`,
+        'If this is clearly a different resume, say so in one line and roast it fresh.',
+        'Otherwise compare it with the previous version and score the NEW version honestly:',
+        '',
+        '*What changed* (insert this section right after the score line):',
+        '- ✅ Fixed: <each fix from the previous fix list that is actually done now>',
+        '- ❌ Still broken: <each previous fix that is still not done>',
+        '',
+        'The new score must reflect real improvement — do not inflate it. 85+ means recruiter-ready.',
+        '',
+        '--- PREVIOUS ROAST (score + fix list) ---',
+        String(prev.roast_text || '').slice(0, 2000),
+        '--- PREVIOUS RESUME TEXT (excerpt) ---',
+        String(prev.resume_text || '').slice(0, PREV_RESUME_CHARS),
+        '',
+        ...roastBlock,
     ].join('\n');
 }
 
@@ -152,6 +179,15 @@ export default class RoastService {
         });
     }
 
+    /** Latest roast this phone got today (IST), or null. */
+    async lastRoastToday(phone) {
+        if (!this.col) return null;
+        return this.col.findOne(
+            { phone: String(phone), day: getTodayDateStrIST() },
+            { sort: { created_at: -1 } }
+        );
+    }
+
     /** Daily-limit + LLM roast for already-extracted resume text. */
     async roastText({ resumeText, senderJid, displayName = '', bypassLimit = false }) {
         if (!this.isConfigured()) {
@@ -161,9 +197,21 @@ export default class RoastService {
         }
 
         const phone = extractPhoneNumber(senderJid) || senderJid;
+        // Improvement loop: a previous roast that hasn't crossed 85 yet means
+        // this PDF is the fixed version — compare it instead of starting over.
+        const last = await this.lastRoastToday(phone);
+        const isFollowUp = !!last && Number.isFinite(last.score) && last.score <= TARGET_SCORE;
         if (!bypassLimit) {
             const { used, limit } = await this.usageToday(phone);
-            if (used >= limit) {
+            if (isFollowUp) {
+                // Follow-ups don't eat the fresh-roast quota (that's what the
+                // loop needs), but the day still caps so one user can't spam.
+                if (used >= MAX_ROASTS_PER_DAY) {
+                    const err = new Error(`That's ${MAX_ROASTS_PER_DAY} roasts today — take the fix list, polish the resume, and come back tomorrow. The 85 will wait. 😄`);
+                    err.userFriendly = true;
+                    throw err;
+                }
+            } else if (used >= limit) {
                 const err = new Error(`Daily roast limit reached (${used}/${limit}). Come back tomorrow — your resume is not going anywhere. 😄`);
                 err.userFriendly = true;
                 throw err;
@@ -173,7 +221,7 @@ export default class RoastService {
         const { text, provider, model } = await this.llm.completeChat({
             systemPrompt: SYSTEM_PROMPT,
             history: [],
-            userBlock: userBlock(resumeText, displayName),
+            userBlock: userBlock(resumeText, displayName, isFollowUp ? last : null),
             maxTokens: 1400,
             temperature: 0.85,
             maxChars: 2400,
@@ -182,12 +230,22 @@ export default class RoastService {
         const { score, body } = parseRoastOutput(text);
 
         // Log after success only — failed attempts do not consume the quota.
-        await this._log({ phone, chatJid: senderJid, score, provider, model, chars: String(resumeText).length });
+        await this._log({
+            phone,
+            chatJid: senderJid,
+            score,
+            provider,
+            model,
+            chars: String(resumeText).length,
+            resumeText,
+            roastText: body,
+            prevScore: isFollowUp ? last.score : null,
+        });
 
-        return { text: body, score, provider, model };
+        return { text: body, score, provider, model, prevScore: isFollowUp ? last.score : null, isFollowUp };
     }
 
-    async _log({ phone, chatJid, score, provider, model, chars }) {
+    async _log({ phone, chatJid, score, provider, model, chars, resumeText = '', roastText = '', prevScore = null }) {
         try {
             if (!this.col) return;
             await this.col.insertOne({
@@ -198,6 +256,11 @@ export default class RoastService {
                 provider,
                 model,
                 resume_chars: chars,
+                // Kept so the next roast can compare the improved version
+                // against this one (45-day TTL on the collection).
+                resume_text: String(resumeText).slice(0, 6000),
+                roast_text: String(roastText).slice(0, 2400),
+                prev_score: Number.isFinite(prevScore) ? prevScore : null,
                 created_at: new Date(),
             });
         } catch (err) {
