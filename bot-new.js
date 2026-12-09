@@ -17,12 +17,15 @@ import CommandController from './src/controllers/CommandController.js';
 import CourseController from './src/controllers/CourseController.js';
 import NewsController from './src/controllers/NewsController.js';
 import NewsDatabase from './src/models/NewsDatabase.js';
+import EpicGamesController from './src/controllers/EpicGamesController.js';
+import EpicGamesDatabase from './src/models/EpicGamesDatabase.js';
 import InshortsScraper from './src/services/InshortsScraper.js';
 import WhatsAppService from './src/services/WhatsAppService.js';
 import LogManager from './src/services/LogManager.js';
 import StickerForwarder from './src/services/StickerForwarder.js';
 import ChannelStickerPoller from './src/services/ChannelStickerPoller.js';
 import { startNewsScheduler } from './src/utils/newsScheduler.js';
+import { startEpicScheduler } from './src/utils/epicScheduler.js';
 import { startGithubScheduler } from './src/utils/githubScheduler.js';
 import { startAwesomeScheduler } from './src/utils/awesomeScheduler.js';
 import MovieController from './src/controllers/MovieController.js';
@@ -109,6 +112,7 @@ class WhatsAppCourseBot {
         this.logManager = new LogManager('bot.log', config.BOT_LOG_NUMBER || config.OWNER_NUMBERS[0] || '917887499710', 600000, 14400000); // Check every 10 min, delete after 4 hours — logs go to owner's number
         this.checkInterval = null;
         this.newsScheduler = null;
+        this.epicScheduler = null;
         this.githubScheduler = null;
         this.aiUpdatesScheduler = null;
         this.awesomeScheduler = null;
@@ -158,6 +162,7 @@ class WhatsAppCourseBot {
             // Initialize databases
             this.database = new DatabaseModel(mongoDb);
             this.newsDatabase = new NewsDatabase(mongoDb);
+            this.epicDatabase = new EpicGamesDatabase(mongoDb);
             this.githubTrendingDatabase = new GitHubTrendingDatabase(mongoDb);
             this.aiUpdatesDatabase = new AiUpdatesDatabase(mongoDb);
             this.awesomeListsDatabase = new AwesomeListsDatabase(mongoDb);
@@ -170,6 +175,7 @@ class WhatsAppCourseBot {
             await Promise.all([
                 this.database.init(),
                 this.newsDatabase.init(),
+                this.epicDatabase.init(),
                 this.githubTrendingDatabase.init(),
                 this.aiUpdatesDatabase.init(),
                 this.awesomeListsDatabase.init(),
@@ -230,6 +236,11 @@ class WhatsAppCourseBot {
             this.newsController = new NewsController(
                 this.newsDatabase,
                 inshortsScraper,
+                config,
+                this.groupManager
+            );
+            this.epicController = new EpicGamesController(
+                this.epicDatabase,
                 config,
                 this.groupManager
             );
@@ -334,6 +345,7 @@ class WhatsAppCourseBot {
 
             // /aiupdateson — daily AI tools/India-AI/model-release posts, opt-in per group
             this.commandController.setAiUpdatesController(this.aiUpdatesController);
+            this.commandController.setEpicController(this.epicController);
 
             this.courseController = new CourseController(
                 this.database,
@@ -475,6 +487,13 @@ class WhatsAppCourseBot {
                 config,
                 botSettings: this.botSettings,
                 jobQueue: this.jobQueue,
+            });
+
+            this.epicScheduler = startEpicScheduler({
+                getSock: () => this.whatsappService.getSock(),
+                botState,
+                epicController: this.epicController,
+                config,
             });
 
             this.githubScheduler = startGithubScheduler({
@@ -693,6 +712,9 @@ class WhatsAppCourseBot {
         if (this.newsScheduler) {
             this.newsScheduler.stop();
         }
+        if (this.epicScheduler) {
+            this.epicScheduler.stop();
+        }
         if (this.githubScheduler) {
             this.githubScheduler.stop();
         }
@@ -756,6 +778,9 @@ class WhatsAppCourseBot {
         }
         if (this.newsDatabase) {
             this.newsDatabase.close();
+        }
+        if (this.epicDatabase) {
+            this.epicDatabase.close();
         }
         if (this.groupManager) {
             this.groupManager.close();

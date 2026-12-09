@@ -5,7 +5,7 @@
 import { logger } from './logger.js';
 import { createDurableSlotStore } from './durableSlots.js';
 
-function zonedParts(date, timezone) {
+export function zonedParts(date, timezone) {
     const formatter = new Intl.DateTimeFormat('en-CA', {
         timeZone: timezone,
         year: 'numeric',

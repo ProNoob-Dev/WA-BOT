@@ -1000,6 +1000,48 @@ class GroupManager {
             .toArray();
     }
 
+    // ─── Epic free games auto-post (opt-in only, unlike news) ────────────────
+
+    async setEpicEnabled(groupId, groupName, enabled, setBy) {
+        await this.groups.updateOne(
+            { group_id: groupId },
+            {
+                $set: {
+                    group_name: groupName,
+                    epic_enabled: enabled,
+                    epic_set_by: setBy,
+                    epic_set_at: new Date(),
+                },
+                $setOnInsert: { group_id: groupId, is_active: false },
+            },
+            { upsert: true }
+        );
+        logger.info(
+            `${enabled ? '🎮 Epic free games ON' : '🎮 Epic free games OFF'}: ${groupName} (${groupId}) by ${setBy}`
+        );
+    }
+
+    async isEpicEnabled(groupId) {
+        const row = await this.groups.findOne(
+            { group_id: groupId },
+            { projection: { epic_enabled: 1, is_active: 1 } }
+        );
+        if (!row?.is_active) {
+            return false;
+        }
+        return row.epic_enabled === true;
+    }
+
+    async getEpicEnabledGroups() {
+        return this.groups
+            .find(
+                { is_active: true, epic_enabled: true },
+                { projection: { _id: 0 } }
+            )
+            .sort({ activated_at: -1 })
+            .toArray();
+    }
+
     async setGithubTrendingEnabled(groupId, groupName, enabled, setBy) {
         await this.groups.updateOne(
             { group_id: groupId },

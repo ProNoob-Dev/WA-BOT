@@ -244,6 +244,27 @@ export const COMMAND_REGISTRY = [
         help: 'Disable tech news only — use /coursesoff for courses',
     },
     {
+        names: ['/epicon'],
+        key: 'epicon',
+        scope: 'group_only',
+        role: 'staff',
+        help: 'Enable auto-post of Epic free games in this group',
+    },
+    {
+        names: ['/epicoff'],
+        key: 'epicoff',
+        scope: 'group_only',
+        role: 'staff',
+        help: 'Disable Epic free games auto-post only',
+    },
+    {
+        names: ['/epicfree'],
+        key: 'epicfree',
+        scope: 'any',
+        role: 'anyone',
+        help: 'Show this week\'s free Epic games — `/epicfree`',
+    },
+    {
         names: ['/courson', '/courseson'],
         key: 'courson',
         scope: 'group_only',
@@ -1013,6 +1034,7 @@ export const HELP_CATEGORY = {
     // Group setup & feature toggles
     link: 'group', revokelink: 'group',
     activate: 'group', deactivate: 'group', newson: 'group', newsoff: 'group',
+    epicon: 'group', epicoff: 'group', epicfree: 'daily',
     courson: 'group', coursesoff: 'group', githubon: 'group', githuboff: 'group',
     awesomeon: 'group', awesomeoff: 'group', aiupdateson: 'group', aiupdatesoff: 'group',
     newsimgon: 'group', newsimgoff: 'group',

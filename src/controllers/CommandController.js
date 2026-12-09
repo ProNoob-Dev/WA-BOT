@@ -28,6 +28,11 @@ import {
 } from './handlers/coreHandlers.js';
 
 import {
+    handleEpicOn,
+    handleEpicOff,
+    handleEpicFree,
+} from './handlers/epicHandlers.js';
+import {
     handleActivate,
     handleDeactivate,
     handleInstaOn,
@@ -620,6 +625,9 @@ export const COMMAND_HANDLERS = {
     stickeroff: ({ sock, chatId, senderJid, ctx }) => handleStickerOff(sock, chatId, senderJid, ctx),
     newson: ({ sock, chatId, senderJid, ctx }) => handleNewsOn(sock, chatId, senderJid, ctx),
     newsoff: ({ sock, chatId, senderJid, ctx }) => handleNewsOff(sock, chatId, senderJid, ctx),
+    epicon: ({ sock, chatId, senderJid, ctx }) => handleEpicOn(sock, chatId, senderJid, ctx),
+    epicoff: ({ sock, chatId, senderJid, ctx }) => handleEpicOff(sock, chatId, senderJid, ctx),
+    epicfree: ({ sock, chatId, senderJid, ctx }) => handleEpicFree(sock, chatId, senderJid, ctx),
     courson: ({ sock, chatId, senderJid, ctx }) => handleCoursesOn(sock, chatId, senderJid, ctx),
     coursesoff: ({ sock, chatId, senderJid, ctx }) => handleCoursesOff(sock, chatId, senderJid, ctx),
     githubon: ({ sock, chatId, senderJid, ctx }) => handleGithubOn(sock, chatId, senderJid, ctx),
@@ -1049,6 +1057,7 @@ class CommandController {
         this.roastService = null;
         this.birthdayService = null;
         this.aiUpdatesController = null;
+        this.epicController = null;
         this.pendingClearConfirmations = new Map();
         this.pendingGithubPosts = createGithubPostSessionStore();
         this.pendingAwesomePosts = createAwesomePostSessionStore();
@@ -1128,6 +1137,10 @@ class CommandController {
         this.aiUpdatesController = aiUpdatesController;
     }
 
+    setEpicController(epicController) {
+        this.epicController = epicController;
+    }
+
     setTradeAlertController(tradeAlertController) {
         this.tradeAlertController = tradeAlertController;
     }
@@ -1176,6 +1189,7 @@ class CommandController {
             botState: this.botState,
             groupManager: this.groupManager,
             newsController: this.newsController,
+            epicController: this.epicController,
             githubTrendingController: this.githubTrendingController,
             awesomeListsController: this.awesomeListsController,
             warnDatabase: this.warnDatabase,
