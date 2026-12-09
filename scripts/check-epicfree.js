@@ -157,6 +157,7 @@ const fixtureFeed = {
                         description:
                             'Strange Antiquities is a game set in Undermere, where you explore occult artifacts and solve dark mysteries. As an apprentice thaumaturge you run the shop.',
                         urlSlug: 'e87a7fa33e704dedb97a9927f0750857',
+                        offerMappings: [{ pageSlug: 'strange-antiquities-e37660', pageType: 'productHome' }],
                         price: { totalPrice: { fmtPrice: { originalPrice: '$17.99' } } },
                         keyImages: [
                             { type: 'OfferImageWide', url: 'https://cdn.example/wide.png' },
@@ -263,7 +264,7 @@ await test('live feed: at least one free game with sane fields', async () => {
         assert.ok(!Number.isNaN(new Date(game.endDate).getTime()), 'endDate parses');
         assert.ok(new Date(game.endDate).getTime() > Date.now(), 'endDate is in the future');
         assert.ok(game.posterUrl?.startsWith('https://'), 'posterUrl is https');
-        assert.ok(game.claimUrl?.startsWith('https://store.epicgames.com/en-US/p/'), 'claimUrl is Epic store link');
+        assert.ok(game.claimUrl?.startsWith('https://store.epicgames.com/p/'), 'claimUrl is Epic store product link');
     }
     if (nextUp) {
         assert.ok(nextUp.title.length > 0, 'nextUp title');
@@ -277,6 +278,15 @@ await test('live feed: at least one free game with sane fields', async () => {
     assert.match(posterRes.headers.get('content-type') || '', /^image\//, 'poster content-type is image');
     const posterBytes = Buffer.from(await posterRes.arrayBuffer());
     assert.ok(posterBytes.length > 10_000, `poster too small: ${posterBytes.length} bytes`);
+    // The claim link must not be a dead page (a /p/<hash> slug 404s — 9 Dec 2026).
+    // Epic's store front bot-walls this sandbox with 403; the live browser
+    // verified this same URL loads the product page, so 403 counts as
+    // "exists" and only 404 fails.
+    const claimRes = await fetch(current[0].claimUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SassyBot/1.0' },
+        signal: AbortSignal.timeout(15_000),
+    });
+    assert.notEqual(claimRes.status, 404, `claim page 404 for ${current[0].claimUrl}`);
     console.log(`  live: ${current.map((g) => g.title).join(', ')}${nextUp ? ` | next: ${nextUp.title}` : ''}`);
 });
 
@@ -288,13 +298,24 @@ await test('parse: only 0% current offers count, next-up is 0% upcoming only', a
     assert.equal(nextUp?.startDate, '2026-12-10T16:00:00.000Z');
 });
 
-await test('parse: claim link falls back to urlSlug, poster prefers OfferImageTall', async () => {
+await test('parse: claim link uses offerMappings pageSlug, hash urlSlug ignored', async () => {
     const { current } = parseEpicFeed(fixtureFeed, NOW);
     const game = current[0];
-    assert.equal(game.claimUrl, 'https://store.epicgames.com/en-US/p/e87a7fa33e704dedb97a9927f0750857');
+    assert.equal(game.claimUrl, 'https://store.epicgames.com/p/strange-antiquities-e37660');
     assert.equal(game.posterUrl, 'https://cdn.example/strange-tall.png');
     assert.equal(game.originalPrice, '$17.99');
     assert.equal(game.endDate, '2026-12-10T16:00:00.000Z');
+});
+
+await test('parse: hash-only slugs fall back to the free-games hub, never /p/<hash>', async () => {
+    const feed = structuredClone(fixtureFeed);
+    const el = feed.data.Catalog.searchStore.elements[0];
+    delete el.offerMappings;
+    el.productSlug = null;
+    // urlSlug stays the bare hash e87a7fa33e704dedb97a9927f0750857
+    const { current } = parseEpicFeed(feed, NOW);
+    assert.equal(current[0].claimUrl, 'https://store.epicgames.com/en-US/free-games');
+    assert.ok(!current[0].claimUrl.includes('e87a7fa33e704dedb97a9927f0750857'), 'hash must not appear in claim link');
 });
 
 await test('parse: poster falls back to Thumbnail when no OfferImageTall', async () => {
@@ -323,7 +344,7 @@ await test('format: caption matches the approved format byte-for-byte', async ()
         '⏰ Claim before: Thu, 10 Dec, 9:30 PM IST',
         '📝 Strange Antiquities is a game set in Undermere, where you explore occult artifacts and solve dark mysteries.',
         '',
-        '🔗 Claim: https://store.epicgames.com/en-US/p/e87a7fa33e704dedb97a9927f0750857',
+        '🔗 Claim: https://store.epicgames.com/p/strange-antiquities-e37660',
         '',
         '🎁 *Next up:* Mystery Game 1 - Holiday Sale 2026 — reveals Thu, 10 Dec, 9:30 PM IST',
     ].join('\n');

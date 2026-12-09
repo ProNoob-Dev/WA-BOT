@@ -10,7 +10,28 @@
 export const EPIC_FEED_URL =
     'https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US';
 
-const STORE_BASE = 'https://store.epicgames.com/en-US/p/';
+const STORE_BASE = 'https://store.epicgames.com/p/';
+const FREE_GAMES_URL = 'https://store.epicgames.com/en-US/free-games';
+
+// The feed's urlSlug is often a bare 32-hex hash (e.g. the one for Strange
+// Antiquities) and /p/<hash> is a 404; the real product-page slug lives in
+// offerMappings (pageType productHome). productSlug/urlSlug are fallbacks,
+// but only when they look like a real slug, never a bare hash.
+function pickPageSlug(element) {
+    const mappings = Array.isArray(element?.offerMappings) ? element.offerMappings : [];
+    const home = mappings.find(
+        (m) => m?.pageType === 'productHome' && typeof m?.pageSlug === 'string' && m.pageSlug.trim().length > 0
+    );
+    if (home) {
+        return home.pageSlug.trim();
+    }
+    for (const s of [element?.productSlug, element?.urlSlug]) {
+        if (typeof s === 'string' && s.trim().length > 0 && !/^[0-9a-f]{32}$/.test(s.trim())) {
+            return s.trim();
+        }
+    }
+    return null;
+}
 
 function offerGroups(element, key) {
     const groups = element?.promotions?.[key];
@@ -49,16 +70,16 @@ function normalizeElement(element) {
     if (!element || typeof element.title !== 'string' || !element.title.trim()) {
         return null;
     }
-    const slug = [element.productSlug, element.urlSlug].find(
-        (s) => typeof s === 'string' && s.trim().length > 0
-    );
+    const slug = pickPageSlug(element);
     return {
         offerId: String(element.id || element.title),
         title: element.title.trim(),
         description: firstSentence(element.description),
         originalPrice: element?.price?.totalPrice?.fmtPrice?.originalPrice || null,
         posterUrl: pickPoster(element),
-        claimUrl: slug ? `${STORE_BASE}${slug}` : null,
+        // No product slug at all → link the free-games hub, where the game
+        // is listed, instead of a dead /p/<hash> link.
+        claimUrl: slug ? `${STORE_BASE}${slug}` : FREE_GAMES_URL,
     };
 }
 
