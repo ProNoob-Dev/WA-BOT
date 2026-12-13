@@ -188,6 +188,18 @@ class StickerController {
         return 'default';
     }
 
+    _parsePackAuthor(argsText) {
+        // Each value runs until the next keyword or end of text. The old
+        // [^author] / [^pack] character classes cut names at those letters
+        // (pack "Deepak" became "Deep", author "Sassy" became "S").
+        const grab = (key, other) => {
+            const m = argsText.match(new RegExp(`\\b${key}\\s+(.+?)(?=\\s+\\b${other}\\s+|$)`, 'i'));
+            if (!m) return null;
+            return m[1].replace(/\s+(circle|round|circular|crop|nometadata|stealn)$/i, '').trim() || null;
+        };
+        return { pack: grab('pack', 'author'), author: grab('author', 'pack') };
+    }
+
     _isAnimatedWebp(buffer) {
         return Buffer.isBuffer(buffer) && buffer.includes(Buffer.from('ANIM'));
     }
@@ -425,15 +437,9 @@ class StickerController {
             const noMetadata = args.includes('nometadata');
 
             if (!noMetadata) {
-                const argsText = textContent.replace(/^\/\w+\s*/, ''); // Remove command
-                if (argsText.includes('pack')) {
-                    const packMatch = argsText.match(/pack\s+([^author]+)/i);
-                    if (packMatch) packName = packMatch[1].trim();
-                }
-                if (argsText.includes('author')) {
-                    const authorMatch = argsText.match(/author\s+([^pack]+)/i);
-                    if (authorMatch) authorName = authorMatch[1].trim();
-                }
+                const parsed = this._parsePackAuthor(textContent.replace(/^\/\w+\s*/, ''));
+                if (parsed.pack) packName = parsed.pack;
+                if (parsed.author) authorName = parsed.author;
             }
 
             // Download media
@@ -732,15 +738,9 @@ class StickerController {
             const noMetadata = textContent.includes('stealn');
 
             if (!noMetadata) {
-                const argsText = textContent.replace(/^\/\w+\s*/, '');
-                if (argsText.includes('pack')) {
-                    const packMatch = argsText.match(/pack\s+([^author]+)/i);
-                    if (packMatch) packName = packMatch[1].trim();
-                }
-                if (argsText.includes('author')) {
-                    const authorMatch = argsText.match(/author\s+([^pack]+)/i);
-                    if (authorMatch) authorName = authorMatch[1].trim();
-                }
+                const parsed = this._parsePackAuthor(textContent.replace(/^\/\w+\s*/, ''));
+                if (parsed.pack) packName = parsed.pack;
+                if (parsed.author) authorName = parsed.author;
             }
 
             let buffer;
