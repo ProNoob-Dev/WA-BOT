@@ -21,6 +21,9 @@ import assert from 'node:assert';
 // and everything below is imported dynamically.
 process.env.TG_API_ID = '604512';
 process.env.TG_API_HASH = 'test-hash-for-checks';
+// Pin the link-bot order the mocks below were written against, so a
+// production order change in config.js does not break this check.
+process.env.TG_LINK_BOTS = 'FileToLinkNTXBot,PublicDirectFileToLinkBot,cinebox_node1_2gv6_bot,reaperfiletolinkbot,FileToLinkV5Bot,HyperLinkGenXBot';
 
 const {
     TelegramMovieService,
