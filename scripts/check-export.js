@@ -53,4 +53,22 @@ const deep = await svc.productDeepDive('turmeric');
 assert.ok(deep.includes('EXPORT: TURMERIC'), 'deep dive header');
 assert.ok(deep.includes('Live buy leads'), 'deep dive includes real leads');
 
+// 429 from Comtrade: stop after one call, no other-year retry burst,
+// and the estimates fallback is not cached for the day.
+let comtradeCalls = 0;
+const limited = new ExportService({
+    llm: { async completeChat() { return { text: '1. *Turmeric*' }; } },
+    http: { async get() {
+        comtradeCalls += 1;
+        const err = new Error('Request failed with status code 429');
+        err.response = { status: 429 };
+        throw err;
+    } },
+});
+const fallback = await limited.dailyProducts();
+assert.ok(!fallback.includes('UN Comtrade'), '429 falls back to estimates');
+assert.strictEqual(comtradeCalls, 1, 'one Comtrade call before cooldown');
+await limited.dailyProducts();
+assert.strictEqual(comtradeCalls, 1, 'cooldown blocks repeat Comtrade calls');
+
 console.log('✓ export checks passed');

@@ -61,6 +61,8 @@ export class ExportService {
         this.llm = llm || new AssistLlmRouter();
         this.http = http;
         this._cache = new Map();
+        this._snap = null; // annual data — fetch once per process
+        this._comtradeCooldownUntil = 0;
     }
 
     async _ask(userBlock, maxTokens = 900) {
@@ -82,12 +84,16 @@ export class ExportService {
     }
 
     async _tradeSnapshot() {
+        if (this._snap) return this._snap;
+        // Preview API rate-limits hard (429 seen live 14 Dec): after a 429
+        // stop calling it for hours instead of retrying other years.
+        if (Date.now() < this._comtradeCooldownUntil) return null;
         const thisYear = new Date().getFullYear();
         for (const year of [thisYear - 1, thisYear - 2]) {
             try {
-                const [now, prev] = await Promise.all([
-                    this._comtrade(year), this._comtrade(year - 1),
-                ]);
+                // Sequential, not parallel — burst calls trip the limit.
+                const now = await this._comtrade(year);
+                const prev = await this._comtrade(year - 1);
                 const lines = Object.entries(CHAPTERS)
                     .filter(([code]) => now.has(code))
                     .map(([code, name]) => {
@@ -100,9 +106,14 @@ export class ExportService {
                     .slice(0, 12)
                     .map((r) => `HS ${r.code} ${r.name}: $${(r.v / 1e9).toFixed(1)}B in ${year}, ` +
                         `${r.growth >= 0 ? '+' : ''}${r.growth.toFixed(1)}% vs ${year - 1}`);
-                return { year, lines };
+                this._snap = { year, lines };
+                return this._snap;
             } catch (err) {
                 logger.warn(`Export Comtrade ${year} failed: ${err.message}`);
+                if (err.response?.status === 429) {
+                    this._comtradeCooldownUntil = Date.now() + 6 * 3600e3;
+                    return null;
+                }
             }
         }
         return null;
@@ -164,7 +175,11 @@ export class ExportService {
             : 'ℹ️ Prices/margins are estimates.';
         const msg = `${BAR}\n🌍 *EXPORT DAILY — ${today}*\n${BAR}\n\n${body}\n\n${source}\n` +
             '`/export buyers` for real buy leads, `/export <product>` for details.';
-        this._cache.set(key, msg);
+        // Estimates-only fallback is not cached for the day, so a later
+        // /export can still pick up real data once the limit clears.
+        // ponytail: repeat fallback calls re-run the LLM; add a short
+        // TTL cache if that ever gets spammed.
+        if (snap) this._cache.set(key, msg);
         return msg;
     }
 
