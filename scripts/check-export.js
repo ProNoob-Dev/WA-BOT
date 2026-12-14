@@ -1,36 +1,56 @@
 /**
- * Check: /export service routing + caching with a fake LLM.
+ * Check: /export real-data service with fake LLM + fake HTTP.
  * Run: node scripts/check-export.js
  */
 import assert from 'node:assert';
 import { ExportService } from '../src/services/ExportService.js';
 
-let calls = 0;
+let llmCalls = 0;
 const fakeLlm = {
     async completeChat({ userBlock }) {
-        calls += 1;
-        if (userBlock.includes('PRODUCT LIST:')) return { text: '*Haldi*\n1. Acme — UAE' };
-        if (userBlock.includes('Deep dive')) return { text: 'Demand: UAE' };
-        return { text: '1. *Haldi*\nDemand: UAE\n💡 Best pick today: Haldi -> UAE' };
+        llmCalls += 1;
+        assert.ok(userBlock.includes('HS 09') || userBlock.includes('Deep dive'),
+            'daily prompt carries real Comtrade lines');
+        return { text: '1. *Turmeric*\nDemand: UAE\n💡 Best pick today: Turmeric -> UAE' };
     },
 };
 
-const svc = new ExportService({ llm: fakeLlm });
+const fakeHttp = {
+    async get(url) {
+        if (url.includes('comtradeapi')) {
+            const year = Number(url.match(/period=(\d+)/)[1]);
+            const base = year >= 2025 ? 2e9 : 1.5e9;
+            return { data: { data: [
+                { cmdCode: '09', primaryValue: base },
+                { cmdCode: '61', primaryValue: 8e9 },
+                { cmdCode: '27', primaryValue: 58e9 },
+            ] } };
+        }
+        return { data: '<html><body>' +
+            '<div>Looking for Finger Turmeric</div><div>Noida, Uttar Pradesh, India</div>' +
+            '<div>Looking for Turmeric Powder</div><div>Dubai, UAE</div>' +
+            '</body></html>' };
+    },
+};
+
+const svc = new ExportService({ llm: fakeLlm, http: fakeHttp });
 
 const daily1 = await svc.dailyProducts();
 assert.ok(daily1.includes('EXPORT DAILY'), 'daily header');
-assert.ok(daily1.includes('Haldi'), 'daily body');
+assert.ok(daily1.includes('UN Comtrade'), 'daily cites real source');
 const daily2 = await svc.dailyProducts();
 assert.strictEqual(daily1, daily2, 'daily cached same day');
-assert.strictEqual(calls, 1, 'one LLM call for two daily requests');
+assert.strictEqual(llmCalls, 1, 'one LLM call for two daily requests');
 
 const buyers = await svc.weeklyBuyers();
 assert.ok(buyers.includes('EXPORT BUYERS'), 'buyers header');
-assert.ok(buyers.includes('Acme'), 'buyers body');
+assert.ok(buyers.includes('Finger Turmeric — Noida'), 'real lead parsed');
+assert.ok(buyers.includes('exportersindia.com/buyers/'), 'lead page linked');
 const buyers2 = await svc.weeklyBuyers();
 assert.strictEqual(buyers, buyers2, 'buyers cached same week');
 
-const deep = await svc.productDeepDive('haldi');
-assert.ok(deep.includes('EXPORT: HALDI'), 'deep dive header');
+const deep = await svc.productDeepDive('turmeric');
+assert.ok(deep.includes('EXPORT: TURMERIC'), 'deep dive header');
+assert.ok(deep.includes('Live buy leads'), 'deep dive includes real leads');
 
 console.log('✓ export checks passed');
