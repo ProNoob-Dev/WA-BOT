@@ -265,6 +265,13 @@ export const COMMAND_REGISTRY = [
         help: 'Show this week\'s free Epic games — `/epicfree`',
     },
     {
+        names: ['/export'],
+        key: 'export',
+        scope: 'any',
+        role: 'anyone',
+        help: 'Export business — `/export` products, `/export buyers`, `/export <product>`',
+    },
+    {
         names: ['/nosticker'],
         key: 'nosticker',
         scope: 'group_only',
@@ -1041,7 +1048,7 @@ export const HELP_CATEGORY = {
     // Group setup & feature toggles
     link: 'group', revokelink: 'group',
     activate: 'group', deactivate: 'group', newson: 'group', newsoff: 'group',
-    epicon: 'group', epicoff: 'group', epicfree: 'daily',
+    epicon: 'group', epicoff: 'group', epicfree: 'daily', export: 'daily',
     courson: 'group', coursesoff: 'group', githubon: 'group', githuboff: 'group',
     awesomeon: 'group', awesomeoff: 'group', aiupdateson: 'group', aiupdatesoff: 'group',
     newsimgon: 'group', newsimgoff: 'group',
