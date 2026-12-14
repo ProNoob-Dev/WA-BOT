@@ -85,7 +85,8 @@ const plainSticker = proto.Message.decode(
     proto.Message.encode({ stickerMessage: { mimetype: 'image/webp' } }).finish(),
 );
 assert.strictEqual(plainSticker.stickerMessage?.mimetype, 'image/webp');
-assert.strictEqual(plainSticker.audioStickerMessage, undefined);
+// Baileys >= 7.2 carries the field natively: absent decodes as null.
+assert.ok(plainSticker.audioStickerMessage == null);
 
 // ── 2. detection ────────────────────────────────────────────────────────────
 const incoming = { audioStickerMessage: { message: { stickerMessage } } };
@@ -93,9 +94,28 @@ const found = extractAudioStickerFromMessage(incoming);
 assert.ok(found, 'audio sticker must be detected');
 assert.strictEqual(found.audioMessage.seconds, 5);
 assert.strictEqual(extractStickerFromMessage(incoming), stickerMessage);
-assert.strictEqual(extractAudioStickerFromMessage({ stickerMessage }), null);
+// A bare stickerMessage carrying the audio sidecar IS a sound sticker
+// (that is the shape normalizeMessageContent produces on Baileys 7.2);
+// a plain sticker without audio is not.
+assert.ok(extractAudioStickerFromMessage({ stickerMessage }));
+assert.strictEqual(
+    extractAudioStickerFromMessage({ stickerMessage: { mimetype: 'image/webp' } }),
+    null,
+);
 assert.strictEqual(extractAudioStickerFromMessage({ conversation: 'hi' }), null);
 assert.strictEqual(extractStickerFromMessage({ stickerMessage }), stickerMessage);
+
+// Regression (14 Dec 2026): forwarded sound stickers lost their audio
+// because Baileys 7.2 normalizeMessageContent unwraps audioStickerMessage
+// to a bare stickerMessage. Extraction must work on a real decoded
+// message, not just a hand-built object.
+const wireDecoded = proto.Message.decode(
+    proto.Message.encode({ audioStickerMessage: { message: { stickerMessage } } }).finish(),
+);
+const foundOnWire = extractAudioStickerFromMessage(wireDecoded);
+assert.ok(foundOnWire, 'audio sticker must be detected after proto decode');
+assert.strictEqual(foundOnWire.audioMessage.seconds, 5);
+assert.strictEqual(foundOnWire.audioMessage.mimetype, 'audio/ogg; codecs=opus');
 
 // ── 3. registry / handler / help ────────────────────────────────────────────
 const def = findCommand('/astk');

@@ -197,7 +197,13 @@ export function extractAudioStickerFromMessage(message) {
         return null;
     }
     const content = normalizeMessageContent(message);
-    const stickerMessage = content?.audioStickerMessage?.message?.stickerMessage;
+    // Baileys >= 7.2 knows audioStickerMessage natively and
+    // normalizeMessageContent unwraps it to a bare stickerMessage (audio
+    // sidecar still attached); older Baileys left the wrapper in place.
+    const stickerMessage =
+        content?.audioStickerMessage?.message?.stickerMessage
+        || (content?.stickerMessage?.audioMessage ? content.stickerMessage : null)
+        || message.audioStickerMessage?.message?.stickerMessage;
     if (!stickerMessage?.audioMessage) {
         return null;
     }
