@@ -381,6 +381,12 @@ class WhatsAppService {
                     if (result?.key?.id && content && !content.delete) {
                         groupMessageTracker.trackOutgoingSend(jid, result, content);
                     }
+                    // Remember stickers the bot itself sent so /nosticker
+                    // moderation never warns on bot output (the owner's
+                    // manual stickers share the bot number and do count).
+                    if (result?.key?.id && content?.sticker && this.noStickerModerator) {
+                        this.noStickerModerator.noteBotSentSticker(result.key.id);
+                    }
                 } catch (err) {
                     logger.debug(`Outgoing message track failed: ${err?.message || err}`);
                 }
@@ -637,7 +643,7 @@ class WhatsAppService {
                     // pending no-sticker warning for it. (messages.update stub
                     // path above covers the other delivery shape; whichever
                     // lands first wins, the second is a no-op.)
-                    if (this.noStickerModerator && chatId?.endsWith('@g.us') && !msg.key.fromMe) {
+                    if (this.noStickerModerator && chatId?.endsWith('@g.us')) {
                         const protocol = normalizeMessageContent(msg.message)?.protocolMessage;
                         if (protocol?.type === 0 && protocol.key?.id) {
                             void this.noStickerModerator
@@ -898,6 +904,20 @@ class WhatsAppService {
         }
 
         const selfChat = msg.key.fromMe && isBotSelfChat(this.sock, chatId);
+        // No-sticker moderation runs before the fromMe drop below: the
+        // owner shares the bot number, and his manual stickers in a
+        // /nosticker-on group must get the delete warning too. Stickers
+        // the bot itself sent are filtered inside the moderator.
+        if (this.noStickerModerator && chatId.endsWith('@g.us') && stickerPayload) {
+            const stickerSenderJid = msg.key.fromMe
+                ? getBotSelfSenderJid(this.sock)
+                : getMessageSenderJid(msg.key);
+            if (stickerSenderJid) {
+                void this.noStickerModerator
+                    .maybeHandleSticker(this.sock, msg, chatId, stickerSenderJid)
+                    .catch((err) => logger.error('No-sticker moderation error:', err?.message || err));
+            }
+        }
         // fromMe is normally ignored (bot echoes), but owner typing /vv etc. on the bot
         // phone in a DM must work — especially view-once reveal in private chats.
         if (msg.key.fromMe && !selfChat && !isCommandMessage) {
@@ -913,15 +933,6 @@ class WhatsAppService {
         if (chatId.endsWith('@g.us') && !senderJid) {
             logger.warn('Group message with no sender participant; ignoring');
             return;
-        }
-
-        // No-sticker moderation: sticker in a /nosticker-on group gets a
-        // 10s delete warning. Fire-and-forget — command handling and
-        // sticker forwarding above/below are unaffected.
-        if (this.noStickerModerator && chatId.endsWith('@g.us') && stickerPayload) {
-            void this.noStickerModerator
-                .maybeHandleSticker(this.sock, msg, chatId, senderJid)
-                .catch((err) => logger.error('No-sticker moderation error:', err?.message || err));
         }
 
         // Store user information (JID -> pushName mapping) for later retrieval

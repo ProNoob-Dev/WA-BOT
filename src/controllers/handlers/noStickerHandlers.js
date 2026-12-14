@@ -7,7 +7,9 @@
  * Deleted in time -> nothing, bot removes its own warning message.
  * Not deleted -> +1 sticker warning (separate count from /warn, cap 3).
  * At 3: bot removes the member if it is a group admin, else tags admins.
- * Group admins and bot staff are exempt. Warnings never auto-reset.
+ * Nobody is exempt — group admins and bot staff get warnings too
+ * (owner's call, 14 Dec 2026). Only stickers the bot itself sent are
+ * ignored. Warnings never auto-reset.
  */
 
 import { normalizeMessageContent } from 'baileys';
@@ -58,7 +60,7 @@ export async function handleNoSticker(sock, chatId, senderJid, args, ctx) {
                     '💡 *Usage:*\n' +
                     '• `/nosticker on` — stickers get a 10-second delete warning\n' +
                     '• `/nosticker off` — allow stickers again\n\n' +
-                    '_3 sticker warnings = removal. Group admins and bot staff are exempt._',
+                    '_3 sticker warnings = removal. Nobody is exempt, admins and staff included._',
             }, { quoted: originalMsg });
             return;
         }
@@ -94,6 +96,22 @@ export class NoStickerModerator {
         this.maxPending = maxPending;
         /** `${chatId}:${messageId}` -> pending entry (timer + keys) */
         this.pending = new Map();
+        /**
+         * Ids of stickers the bot itself sent. The owner shares the bot's
+         * number, so his manual stickers arrive fromMe just like bot
+         * output; only bot-sent ids are ignored, his get warned.
+         */
+        this.botSentStickerIds = new Set();
+    }
+
+    /** Record a sticker the bot just sent so it is never moderated. */
+    noteBotSentSticker(messageId) {
+        if (!messageId) return;
+        this.botSentStickerIds.add(messageId);
+        if (this.botSentStickerIds.size > 500) {
+            // Drop oldest (Set keeps insertion order).
+            this.botSentStickerIds.delete(this.botSentStickerIds.values().next().value);
+        }
     }
 
     /**
@@ -102,7 +120,10 @@ export class NoStickerModerator {
      */
     async maybeHandleSticker(sock, msg, chatId, senderJid) {
         try {
-            if (!chatId?.endsWith('@g.us') || !senderJid || msg?.key?.fromMe) return false;
+            if (!chatId?.endsWith('@g.us') || !senderJid) return false;
+            // Ignore only stickers the bot itself sent; the owner's manual
+            // stickers share the bot number (fromMe) and DO get warned.
+            if (msg?.key?.fromMe && this.botSentStickerIds.has(msg.key.id)) return false;
             if (!isStickerMessage(msg.message)) return false;
 
             const pendingKey = `${chatId}:${msg.key.id}`;
@@ -110,12 +131,7 @@ export class NoStickerModerator {
 
             if (!(await this.groupManager.isNoStickerEnabled(chatId))) return false;
 
-            // Group admins + bot staff are exempt. isStaffAsync covers both.
-            // Fail safe: if the check itself errors, still moderate.
-            const exempt = await this.groupManager
-                .isStaffAsync(sock, chatId, senderJid)
-                .catch(() => false);
-            if (exempt) return false;
+            // Nobody is exempt: group admins and bot staff get warnings too.
 
             const sent = await sock.sendMessage(chatId, {
                 text:

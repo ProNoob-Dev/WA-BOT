@@ -179,28 +179,42 @@ const deletes = (sent) => sent.filter((s) => s.content.delete).map((s) => s.cont
     console.log('ok 6 - third warning tags admins (bot not admin)');
 }
 
-// 7. Admin/staff sender exempt; OFF group ignored; non-sticker ignored;
-//    bot's own sticker ignored.
+// 7. Nobody exempt: admin + staff senders get the delete warning too.
+//    Non-sticker ignored; bot's own sent sticker ignored; owner's manual
+//    sticker (fromMe, not bot-sent) warned; OFF group ignored.
 {
     const w = makeWorld();
     w.enabled.add(GROUP);
-    assert.strictEqual(await w.moderator.maybeHandleSticker(w.sock, stickerMsg(ADMIN), GROUP, ADMIN), false);
-    assert.strictEqual(await w.moderator.maybeHandleSticker(w.sock, stickerMsg(STAFF), GROUP, STAFF), false);
+    const adminMsg = stickerMsg(ADMIN);
+    assert.strictEqual(await w.moderator.maybeHandleSticker(w.sock, adminMsg, GROUP, ADMIN), true);
+    await w.moderator.handleRevoke(w.sock, GROUP, adminMsg.key.id);
+    const staffMsg = stickerMsg(STAFF);
+    assert.strictEqual(await w.moderator.maybeHandleSticker(w.sock, staffMsg, GROUP, STAFF), true);
+    await w.moderator.handleRevoke(w.sock, GROUP, staffMsg.key.id);
     const textMsg = {
         key: { remoteJid: GROUP, id: 'txt1', participant: MEMBER, fromMe: false },
         message: { conversation: 'hello' },
     };
     assert.strictEqual(await w.moderator.maybeHandleSticker(w.sock, textMsg, GROUP, MEMBER), false);
+    const botSticker = stickerMsg(BOT, { fromMe: true });
+    w.moderator.noteBotSentSticker(botSticker.key.id);
     assert.strictEqual(
-        await w.moderator.maybeHandleSticker(w.sock, stickerMsg(BOT, { fromMe: true }), GROUP, BOT),
-        false
+        await w.moderator.maybeHandleSticker(w.sock, botSticker, GROUP, BOT),
+        false,
+        'bot-sent sticker ignored'
     );
+    const ownerSticker = stickerMsg(BOT, { fromMe: true });
+    assert.strictEqual(
+        await w.moderator.maybeHandleSticker(w.sock, ownerSticker, GROUP, BOT),
+        true,
+        'owner manual sticker warned'
+    );
+    await w.moderator.handleRevoke(w.sock, GROUP, ownerSticker.key.id);
     w.enabled.delete(GROUP);
     assert.strictEqual(await w.moderator.maybeHandleSticker(w.sock, stickerMsg(MEMBER), GROUP, MEMBER), false);
     await sleep(70);
-    assert.strictEqual(w.sent.length, 0, 'nothing sent for exempt/off/non-sticker');
     assert.strictEqual(w.moderator.pending.size, 0);
-    console.log('ok 7 - exempt senders, OFF group, non-sticker, own sticker ignored');
+    console.log('ok 7 - admins/staff/owner warned, bot-sent/off/non-sticker ignored');
 }
 
 // 8. Audio sticker counts as a sticker.
