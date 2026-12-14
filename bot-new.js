@@ -26,6 +26,7 @@ import StickerForwarder from './src/services/StickerForwarder.js';
 import ChannelStickerPoller from './src/services/ChannelStickerPoller.js';
 import { startNewsScheduler } from './src/utils/newsScheduler.js';
 import { startEpicScheduler } from './src/utils/epicScheduler.js';
+import { startExportScheduler } from './src/utils/exportScheduler.js';
 import { startGithubScheduler } from './src/utils/githubScheduler.js';
 import { startAwesomeScheduler } from './src/utils/awesomeScheduler.js';
 import MovieController from './src/controllers/MovieController.js';
@@ -505,6 +506,12 @@ class WhatsAppCourseBot {
                 getSock: () => this.whatsappService.getSock(),
                 botState,
                 epicController: this.epicController,
+                config,
+            });
+
+            this.exportScheduler = startExportScheduler({
+                getSock: () => this.whatsappService.getSock(),
+                groupManager: this.groupManager,
                 config,
             });
 

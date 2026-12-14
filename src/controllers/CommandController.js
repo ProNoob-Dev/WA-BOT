@@ -33,7 +33,7 @@ import {
     handleEpicFree,
 } from './handlers/epicHandlers.js';
 import { handleNoSticker } from './handlers/noStickerHandlers.js';
-import { handleExport } from './handlers/exportHandlers.js';
+import { handleExport, handleExportOn, handleExportOff } from './handlers/exportHandlers.js';
 import {
     handleActivate,
     handleDeactivate,
@@ -631,6 +631,8 @@ export const COMMAND_HANDLERS = {
     epicoff: ({ sock, chatId, senderJid, ctx }) => handleEpicOff(sock, chatId, senderJid, ctx),
     epicfree: ({ sock, chatId, senderJid, ctx }) => handleEpicFree(sock, chatId, senderJid, ctx),
     export: ({ sock, chatId, senderJid, args, originalMsg }) => handleExport(sock, chatId, senderJid, args, { originalMsg }),
+    exporton: ({ sock, chatId, senderJid, ctx }) => handleExportOn(sock, chatId, senderJid, ctx),
+    exportoff: ({ sock, chatId, senderJid, ctx }) => handleExportOff(sock, chatId, senderJid, ctx),
     nosticker: ({ sock, chatId, senderJid, args, ctx }) => handleNoSticker(sock, chatId, senderJid, args, ctx),
     courson: ({ sock, chatId, senderJid, ctx }) => handleCoursesOn(sock, chatId, senderJid, ctx),
     coursesoff: ({ sock, chatId, senderJid, ctx }) => handleCoursesOff(sock, chatId, senderJid, ctx),

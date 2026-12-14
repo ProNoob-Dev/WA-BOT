@@ -272,6 +272,20 @@ export const COMMAND_REGISTRY = [
         help: 'Export business — `/export` products, `/export buyers`, `/export <product>`',
     },
     {
+        names: ['/exporton'],
+        key: 'exporton',
+        scope: 'group_only',
+        role: 'staff',
+        help: 'Daily export auto-post ON (9 AM products, Mon buyers) — no /activate needed',
+    },
+    {
+        names: ['/exportoff'],
+        key: 'exportoff',
+        scope: 'group_only',
+        role: 'staff',
+        help: 'Daily export auto-post OFF',
+    },
+    {
         names: ['/nosticker'],
         key: 'nosticker',
         scope: 'group_only',
@@ -1049,6 +1063,7 @@ export const HELP_CATEGORY = {
     link: 'group', revokelink: 'group',
     activate: 'group', deactivate: 'group', newson: 'group', newsoff: 'group',
     epicon: 'group', epicoff: 'group', epicfree: 'daily', export: 'daily',
+    exporton: 'group', exportoff: 'group',
     courson: 'group', coursesoff: 'group', githubon: 'group', githuboff: 'group',
     awesomeon: 'group', awesomeoff: 'group', aiupdateson: 'group', aiupdatesoff: 'group',
     newsimgon: 'group', newsimgoff: 'group',

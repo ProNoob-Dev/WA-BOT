@@ -1072,6 +1072,42 @@ class GroupManager {
         return row?.nosticker_enabled === true;
     }
 
+    // ─── Export daily auto-post (independent of /activate) ──────────────────
+
+    async setExportEnabled(groupId, groupName, enabled, setBy) {
+        await this.groups.updateOne(
+            { group_id: groupId },
+            {
+                $set: {
+                    group_name: groupName,
+                    export_enabled: enabled,
+                    export_set_by: setBy,
+                    export_set_at: new Date(),
+                },
+                $setOnInsert: { group_id: groupId, is_active: false },
+            },
+            { upsert: true }
+        );
+        logger.info(
+            `${enabled ? '🌍 Export daily ON' : '🌍 Export daily OFF'}: ${groupName} (${groupId}) by ${setBy}`
+        );
+    }
+
+    async isExportEnabled(groupId) {
+        const row = await this.groups.findOne(
+            { group_id: groupId },
+            { projection: { export_enabled: 1 } }
+        );
+        // Deliberately no is_active check — /exporton works in any group.
+        return row?.export_enabled === true;
+    }
+
+    async getExportEnabledGroups() {
+        return this.groups
+            .find({ export_enabled: true }, { projection: { _id: 0 } })
+            .toArray();
+    }
+
     async setGithubTrendingEnabled(groupId, groupName, enabled, setBy) {
         await this.groups.updateOne(
             { group_id: groupId },
