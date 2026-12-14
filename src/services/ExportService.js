@@ -185,7 +185,22 @@ export class ExportService {
                 logger.warn(`Export buy leads ${slug} failed: ${err.message}`);
             }
         }
-        if (!sections.length) throw new Error('no buy leads fetched');
+        if (!sections.length) {
+            // Real leads unreachable (site down/blocked): fall back to
+            // well-known importers from the LLM, labelled as such.
+            logger.warn('Export buy leads empty, using LLM fallback');
+            const names = picks.map(([name]) => name).join(', ');
+            const body = await this._ask([
+                `List 2-3 real, well-known importer/distributor companies each for: ${names}.`,
+                'Shape: *Product* then "1. Company — Country, buys what".',
+                'No invented contact details. Keep under 2000 characters.',
+            ].join('\n'));
+            const msg = `${BAR}\n👥 *EXPORT BUYERS — THIS WEEK*\n${BAR}\n\n${body}\n\n` +
+                'ℹ️ Live buy leads site abhi nahi khul raha, ye AI-suggested bade importers hain. ' +
+                'Google/LinkedIn par verify karke hi contact karo.';
+            this._cache.set(key, msg);
+            return msg;
+        }
         const msg = `${BAR}\n👥 *EXPORT BUYERS — THIS WEEK*\n${BAR}\n\n` +
             'Real buy leads posted on ExportersIndia:\n\n' + sections.join('\n\n') +
             '\n\nℹ️ Buyer contact details are on the linked page (free account needed there). ' +
