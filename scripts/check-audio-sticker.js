@@ -261,16 +261,16 @@ if (!fs.existsSync(danceClip)) {
         const audioPath = path.join(tmp, 'out.ogg');
         // Combined audio-sticker render: ONE ffmpeg run for WebP + audio
         // (the /astk speed fix — was two sequential runs, ~15s on the
-        // CPU-starved free instance). 448x448 at 8fps, still sharp on a
-        // phone and well under the 500KB cap.
+        // CPU-starved free instance). 512x512 like native sound stickers
+        // (448 declared as 512 broke tap-to-play, 14 Dec 2026).
         await controller._renderAudioStickerStandard(danceClip, stickerPath, audioPath, 5);
         const webp = fs.readFileSync(stickerPath);
         assert.ok(isValidWebpBuffer(webp), 'rendered sticker must be WebP');
         assert.ok(webp.includes(Buffer.from('ANIM')), 'rendered sticker must be animated');
         const { default: sharp } = await import('sharp');
         const meta = await sharp(webp).metadata();
-        assert.strictEqual(meta.width, 448);
-        assert.strictEqual(meta.height, 448);
+        assert.strictEqual(meta.width, 512);
+        assert.strictEqual(meta.height, 512);
         assert.ok(webp.length <= 480 * 1024, `audio sticker must fit WhatsApp's 500KB cap, got ${webp.length}`);
         const oggCombined = fs.readFileSync(audioPath);
         assert.strictEqual(oggCombined.subarray(0, 4).toString('ascii'), 'OggS');

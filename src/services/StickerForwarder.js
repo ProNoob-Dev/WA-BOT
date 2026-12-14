@@ -12,6 +12,7 @@ import {
     downloadAudioStickerAudio,
     extractAudioStickerFromMessage,
     sendAudioSticker,
+    stampSoundStickerExif,
 } from '../utils/audioSticker.js';
 
 const MAX_QUEUE_SIZE = 1000;
@@ -391,9 +392,18 @@ class StickerForwarder {
         // audio sidecar, when there is one, is sent separately and
         // survives the stamp).
         try {
-            const WSF = (await import('wa-sticker-formatter')).default;
-            const exif = new WSF.Exif({ pack: this.packName, author: this.packAuthor });
-            const stamped = await exif.add(buffer);
+            // Sound stickers need sound-sha256 in EXIF or tap-to-play
+            // fails on the phone; plain stickers get the normal stamp.
+            const stamped = audioBuffer
+                ? await stampSoundStickerExif(buffer, audioBuffer, {
+                    pack: this.packName,
+                    author: this.packAuthor,
+                })
+                : await (async () => {
+                    const WSF = (await import('wa-sticker-formatter')).default;
+                    const exif = new WSF.Exif({ pack: this.packName, author: this.packAuthor });
+                    return exif.add(buffer);
+                })();
             if (isValidWebpBuffer(stamped)) {
                 stickerBuffer = stamped;
             } else {

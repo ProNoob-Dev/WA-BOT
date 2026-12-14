@@ -6,7 +6,7 @@
 import { downloadMediaMessage, downloadContentFromMessage, normalizeMessageContent } from 'baileys';
 import { getTextFromWAMessage, buildQuotedTargetMessage } from '../utils/waMessage.js';
 import { downloadStickerBuffer, createDownloadContext, isValidWebpBuffer, tryDownloadMediaMessage } from '../utils/stickerDownload.js';
-import { sendAudioSticker } from '../utils/audioSticker.js';
+import { sendAudioSticker, stampSoundStickerExif } from '../utils/audioSticker.js';
 import { extractStickerFromMessage } from '../utils/stickerExtract.js';
 import fs from 'fs';
 import { writeFile } from 'fs/promises';
@@ -284,16 +284,18 @@ class StickerController {
      */
     async _renderAudioStickerStandard(mediaPath, stickerPath, audioPath, seconds) {
         const ffmpeg = await getFfmpeg();
+        // Sound stickers must be 512x512 like native ones (448 declared as
+        // 512 in the proto also breaks tap-to-play on the phone).
         const webpOpts = (fps, quality) => [
             '-vcodec', 'libwebp',
-            '-vf', `crop=w='min(min(iw,ih),448)':h='min(min(iw,ih),448)',scale=448:448,setsar=1,fps=${fps}`,
+            '-vf', `crop=w='min(min(iw,ih),512)':h='min(min(iw,ih),512)',scale=512:512,setsar=1,fps=${fps}`,
             '-loop', '0',
             '-ss', '00:00:00.0',
             '-t', `00:00:0${seconds}.0`,
             '-compression_level', '2',
             '-an',
             '-vsync', '0',
-            '-s', '448:448',
+            '-s', '512:512',
             '-q:v', String(quality),
         ];
         const audioOpts = [
@@ -615,16 +617,15 @@ class StickerController {
                         throw new Error('sticker render did not produce WebP');
                     }
 
-                    // Stamp the pack/author metadata like /sticker does —
-                    // without it WhatsApp shows no pack name on the sticker.
+                    // Stamp pack/author + sound-sha256 EXIF — native sound
+                    // stickers carry the audio hash in EXIF; without it the
+                    // phone shows "Couldn't play" on tap.
                     let stampedWebp = webpBuffer;
                     try {
-                        const StickerExif = await getStickerExif();
-                        const exif = new StickerExif({
+                        stampedWebp = await stampSoundStickerExif(webpBuffer, audioBuffer, {
                             pack: this.defaultPack,
                             author: this.defaultAuthor,
                         });
-                        stampedWebp = await exif.add(webpBuffer);
                     } catch (metaErr) {
                         logger.warn(`Audio sticker metadata injection failed: ${metaErr?.message || metaErr}`);
                     }

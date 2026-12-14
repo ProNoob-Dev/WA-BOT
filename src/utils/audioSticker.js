@@ -19,6 +19,7 @@
  * without it, Baileys decodes field 134 away and the message looks empty.
  */
 
+import { createHash } from 'node:crypto';
 import {
     downloadContentFromMessage,
     generateMessageIDV2,
@@ -231,6 +232,20 @@ export async function downloadAudioStickerAudio(sock, audioMessage) {
         throw new Error('empty audio sticker audio');
     }
     return buffer;
+}
+
+/**
+ * Stamp pack/author EXIF on a sound sticker's WebP, including the
+ * `sound-sha256` field (base64 SHA-256 of the unencrypted Ogg/Opus)
+ * that native WhatsApp sound stickers carry in their EXIF JSON.
+ * Without it the client shows the sticker but tap-to-play fails with
+ * "Couldn't play" (seen live 14 Dec 2026 on /astk stickers).
+ */
+export async function stampSoundStickerExif(webpBuffer, audioBuffer, { pack = '', author = '' } = {}) {
+    const WSF = (await import('wa-sticker-formatter')).default;
+    const exif = new WSF.Exif({ pack, author });
+    exif.data['sound-sha256'] = createHash('sha256').update(audioBuffer).digest('base64');
+    return exif.add(webpBuffer);
 }
 
 /**
