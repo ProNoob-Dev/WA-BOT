@@ -51,7 +51,7 @@ class HoroscopeService {
         this._cache = new Map();
         this._cacheExpiry = 6 * 60 * 60 * 1000; // 6 hours cache
         /** Bump when luck extras logic changes */
-        this._cacheVersion = 'v3';
+        this._cacheVersion = 'v4';
     }
 
     /**
@@ -182,6 +182,16 @@ class HoroscopeService {
         };
     }
 
+    /**
+     * A source can answer 200 with placeholder text (ohmanda returned the
+     * literal word "NEW" on 14 Dec 2026). Real horoscopes are sentences,
+     * so anything this short is treated as a failed source and the next
+     * fallback gets its turn.
+     */
+    _isUsableHoroscope(text) {
+        return typeof text === 'string' && text.trim().length >= 40;
+    }
+
     async _fetchOhmanda(sign) {
         const response = await axios.get(
             `https://ohmanda.com/api/horoscope/${sign}/`,
@@ -237,10 +247,11 @@ class HoroscopeService {
         const items = [];
 
         if (ohmandaResult.status === 'fulfilled') {
+            const usable = this._isUsableHoroscope(ohmandaResult.value);
             items.push({
                 source: 'ohmanda.com',
-                ok: true,
-                reason: 'ok',
+                ok: usable,
+                reason: usable ? 'ok' : 'placeholder text',
                 sample: String(ohmandaResult.value).slice(0, 80),
             });
         } else {
@@ -269,10 +280,11 @@ class HoroscopeService {
         }
 
         if (appResult.status === 'fulfilled') {
+            const usable = this._isUsableHoroscope(appResult.value);
             items.push({
                 source: 'horoscope-app-api',
-                ok: true,
-                reason: 'ok',
+                ok: usable,
+                reason: usable ? 'ok' : 'placeholder text',
                 sample: String(appResult.value).slice(0, 80),
             });
         } else {
@@ -336,16 +348,19 @@ class HoroscopeService {
 
         const vedikaOk =
             vedikaResult.status === 'fulfilled'
-            && vedikaResult.value?.horoscope
+            && this._isUsableHoroscope(vedikaResult.value?.horoscope)
             && this.normalizeSign(vedikaResult.value.apiSign) === normalizedSign;
 
+        // Preference: ohmanda's paragraph, then horoscope-app's paragraph,
+        // then Vedika's stats-style summary. Placeholder text from any
+        // source is skipped so a broken primary cannot block fallbacks.
         const horoscopeText =
-            (ohmandaResult.status === 'fulfilled' && ohmandaResult.value)
+            (ohmandaResult.status === 'fulfilled' && this._isUsableHoroscope(ohmandaResult.value))
                 ? ohmandaResult.value
-                : vedikaOk
-                    ? vedikaResult.value.horoscope
-                    : (appResult.status === 'fulfilled' && appResult.value)
-                        ? appResult.value
+                : (appResult.status === 'fulfilled' && this._isUsableHoroscope(appResult.value))
+                    ? appResult.value
+                    : vedikaOk
+                        ? vedikaResult.value.horoscope
                         : '';
 
         if (!horoscopeText) {
