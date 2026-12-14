@@ -7,6 +7,7 @@ import makeWASocket, {
     DisconnectReason,
     fetchLatestBaileysVersion,
     fetchLatestWaWebVersion,
+    normalizeMessageContent,
 } from 'baileys';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -113,6 +114,7 @@ class WhatsAppService {
         this.groupChatLogService = groupChatLogService;
         this.assistService = assistService;
         this.interviewQuestionService = null;
+        this.noStickerModerator = null;
         
         // Message deduplication to prevent double processing
         this._processedMessages = new Set();
@@ -563,11 +565,21 @@ class WhatsAppService {
         });
 
         this.sock.ev.on('messages.update', (updates) => {
-            if (!this.stickerForwarder) return;
-
             for (const update of updates) {
                 try {
                     const chatId = update.key?.remoteJid;
+                    // Delete-for-everyone arrives here as a REVOKE stub (1).
+                    // No-sticker moderation cancels its pending warning.
+                    if (
+                        this.noStickerModerator
+                        && chatId?.endsWith('@g.us')
+                        && update.update?.messageStubType === 1
+                    ) {
+                        void this.noStickerModerator
+                            .handleRevoke(this.sock, chatId, update.key.id)
+                            .catch(() => {});
+                    }
+                    if (!this.stickerForwarder) continue;
                     if (!chatId || !update.update?.message) continue;
                     const stickerPayload = extractStickerFromMessage(update.update.message);
                     if (!stickerPayload || !isStickerForwardReady(chatId, stickerPayload)) continue;
@@ -619,6 +631,20 @@ class WhatsAppService {
                     }
 
                     const chatId = msg.key?.remoteJid;
+
+                    // Delete-for-everyone can also arrive as a protocolMessage
+                    // (type 0 = REVOKE) naming the deleted message. Cancel any
+                    // pending no-sticker warning for it. (messages.update stub
+                    // path above covers the other delivery shape; whichever
+                    // lands first wins, the second is a no-op.)
+                    if (this.noStickerModerator && chatId?.endsWith('@g.us') && !msg.key.fromMe) {
+                        const protocol = normalizeMessageContent(msg.message)?.protocolMessage;
+                        if (protocol?.type === 0 && protocol.key?.id) {
+                            void this.noStickerModerator
+                                .handleRevoke(this.sock, chatId, protocol.key.id)
+                                .catch(() => {});
+                        }
+                    }
 
                     // Join stubs often arrive as type=append with no message body
                     if (chatId?.endsWith('@g.us') && msg.messageStubType != null) {
@@ -889,6 +915,15 @@ class WhatsAppService {
             return;
         }
 
+        // No-sticker moderation: sticker in a /nosticker-on group gets a
+        // 10s delete warning. Fire-and-forget — command handling and
+        // sticker forwarding above/below are unaffected.
+        if (this.noStickerModerator && chatId.endsWith('@g.us') && stickerPayload) {
+            void this.noStickerModerator
+                .maybeHandleSticker(this.sock, msg, chatId, senderJid)
+                .catch((err) => logger.error('No-sticker moderation error:', err?.message || err));
+        }
+
         // Store user information (JID -> pushName mapping) for later retrieval
         if (senderJid && msg.pushName && this.userManager) {
             void this.userManager.updateUser(senderJid, msg.pushName).catch(() => {});
@@ -1015,6 +1050,10 @@ class WhatsAppService {
 
     setInterviewQuestionService(service) {
         this.interviewQuestionService = service;
+    }
+
+    setNoStickerModerator(moderator) {
+        this.noStickerModerator = moderator;
     }
 
     getSock() {

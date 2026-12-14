@@ -1042,6 +1042,36 @@ class GroupManager {
             .toArray();
     }
 
+    // ─── No-sticker moderation (independent of /activate) ───────────────────
+
+    async setNoStickerEnabled(groupId, groupName, enabled, setBy) {
+        await this.groups.updateOne(
+            { group_id: groupId },
+            {
+                $set: {
+                    group_name: groupName,
+                    nosticker_enabled: enabled,
+                    nosticker_set_by: setBy,
+                    nosticker_set_at: new Date(),
+                },
+                $setOnInsert: { group_id: groupId, is_active: false },
+            },
+            { upsert: true }
+        );
+        logger.info(
+            `${enabled ? '🚫 No-sticker ON' : '✅ No-sticker OFF'}: ${groupName} (${groupId}) by ${setBy}`
+        );
+    }
+
+    async isNoStickerEnabled(groupId) {
+        const row = await this.groups.findOne(
+            { group_id: groupId },
+            { projection: { nosticker_enabled: 1 } }
+        );
+        // Deliberately no is_active check — /nosticker works in any group.
+        return row?.nosticker_enabled === true;
+    }
+
     async setGithubTrendingEnabled(groupId, groupName, enabled, setBy) {
         await this.groups.updateOne(
             { group_id: groupId },

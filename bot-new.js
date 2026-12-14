@@ -43,6 +43,8 @@ import AiUpdatesController from './src/controllers/AiUpdatesController.js';
 import AiUpdatesDatabase from './src/models/AiUpdatesDatabase.js';
 import { startAiUpdatesScheduler } from './src/utils/aiUpdatesScheduler.js';
 import WarnDatabase from './src/models/WarnDatabase.js';
+import NoStickerDatabase from './src/models/NoStickerDatabase.js';
+import { NoStickerModerator } from './src/controllers/handlers/noStickerHandlers.js';
 import BanDatabase from './src/models/BanDatabase.js';
 import UserManager from './src/models/UserManager.js';
 import StickerController from './src/controllers/StickerController.js';
@@ -168,6 +170,7 @@ class WhatsAppCourseBot {
             this.awesomeListsDatabase = new AwesomeListsDatabase(mongoDb);
             this.interviewQuestionStore = new InterviewQuestionStore(mongoDb);
             this.warnDatabase = new WarnDatabase(mongoDb);
+            this.noStickerDatabase = new NoStickerDatabase(mongoDb);
             this.banDatabase = new BanDatabase(mongoDb);
             this.groupManager = new GroupManager(mongoDb);
             this.userManager = new UserManager(mongoDb);
@@ -181,6 +184,7 @@ class WhatsAppCourseBot {
                 this.awesomeListsDatabase.init(),
                 this.interviewQuestionStore.init(),
                 this.warnDatabase.init(),
+                this.noStickerDatabase.init(),
                 this.banDatabase.init(),
                 this.groupManager.init(),
                 this.authDatabase.init(),
@@ -403,6 +407,14 @@ class WhatsAppCourseBot {
             );
             this.whatsappService.setInterviewQuestionService(this.interviewQuestionService);
             this.commandController.setWhatsAppService(this.whatsappService);
+
+            // /nosticker auto-moderation (independent of /activate)
+            this.noStickerModerator = new NoStickerModerator({
+                groupManager: this.groupManager,
+                noStickerDatabase: this.noStickerDatabase,
+            });
+            this.commandController.setNoStickerModerator(this.noStickerModerator);
+            this.whatsappService.setNoStickerModerator(this.noStickerModerator);
             
             // Give admin panel access to WhatsApp service for reconnect
             if (this.adminPanel) {

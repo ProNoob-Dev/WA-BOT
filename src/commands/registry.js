@@ -265,6 +265,13 @@ export const COMMAND_REGISTRY = [
         help: 'Show this week\'s free Epic games — `/epicfree`',
     },
     {
+        names: ['/nosticker'],
+        key: 'nosticker',
+        scope: 'group_only',
+        role: 'staff',
+        help: 'No-sticker mode — `/nosticker on|off`, 3 sticker warnings = removal',
+    },
+    {
         names: ['/courson', '/courseson'],
         key: 'courson',
         scope: 'group_only',
@@ -1047,6 +1054,7 @@ export const HELP_CATEGORY = {
     warn: 'moderation', warns: 'moderation', mywarns: 'moderation',
     clearwarns: 'moderation', dellast: 'moderation', delall: 'moderation',
     kick: 'moderation', ban: 'moderation', unban: 'moderation', banlist: 'moderation',
+    nosticker: 'moderation',
 
     // Bot administration
     groups: 'admin', pause: 'admin', resumecourses: 'admin', clear: 'admin',

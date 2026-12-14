@@ -32,6 +32,7 @@ import {
     handleEpicOff,
     handleEpicFree,
 } from './handlers/epicHandlers.js';
+import { handleNoSticker } from './handlers/noStickerHandlers.js';
 import {
     handleActivate,
     handleDeactivate,
@@ -628,6 +629,7 @@ export const COMMAND_HANDLERS = {
     epicon: ({ sock, chatId, senderJid, ctx }) => handleEpicOn(sock, chatId, senderJid, ctx),
     epicoff: ({ sock, chatId, senderJid, ctx }) => handleEpicOff(sock, chatId, senderJid, ctx),
     epicfree: ({ sock, chatId, senderJid, ctx }) => handleEpicFree(sock, chatId, senderJid, ctx),
+    nosticker: ({ sock, chatId, senderJid, args, ctx }) => handleNoSticker(sock, chatId, senderJid, args, ctx),
     courson: ({ sock, chatId, senderJid, ctx }) => handleCoursesOn(sock, chatId, senderJid, ctx),
     coursesoff: ({ sock, chatId, senderJid, ctx }) => handleCoursesOff(sock, chatId, senderJid, ctx),
     githubon: ({ sock, chatId, senderJid, ctx }) => handleGithubOn(sock, chatId, senderJid, ctx),
@@ -1073,6 +1075,7 @@ class CommandController {
         this.botStartTime = Date.now();
         this.stickerForwarder = null;
         this.ipoController = null;
+        this.noStickerModerator = null;
 
         this._isOwnerFromJid = this._isOwnerFromJid.bind(this);
     }
@@ -1084,6 +1087,10 @@ class CommandController {
 
     setStickerForwarder(stickerForwarder) {
         this.stickerForwarder = stickerForwarder;
+    }
+
+    setNoStickerModerator(noStickerModerator) {
+        this.noStickerModerator = noStickerModerator;
     }
 
     setWhatsAppService(whatsappService) {
@@ -1199,6 +1206,7 @@ class CommandController {
             userManager: this.userManager,
             stickerController: this.stickerController,
             stickerForwarder: this.stickerForwarder,
+            noStickerModerator: this.noStickerModerator,
             botSettings: this.botSettings,
             authDatabase: this.authDatabase,
             pendingClearConfirmations: this.pendingClearConfirmations,
