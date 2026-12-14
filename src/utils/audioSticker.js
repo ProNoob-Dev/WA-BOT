@@ -244,6 +244,7 @@ export async function downloadAudioStickerAudio(sock, audioMessage) {
 export async function stampSoundStickerExif(webpBuffer, audioBuffer, { pack = '', author = '' } = {}) {
     const WSF = (await import('wa-sticker-formatter')).default;
     const exif = new WSF.Exif({ pack, author });
+    exif.data.emojis = ['🔊'];
     exif.data['sound-sha256'] = createHash('sha256').update(audioBuffer).digest('base64');
     return exif.add(webpBuffer);
 }
@@ -275,7 +276,7 @@ export async function sendAudioSticker(sock, jid, {
     const upload = sock.waUploadToServer;
     const stickerMedia = await prepareWAMessageMedia({ sticker: webpBuffer }, { upload });
     const audioMedia = await prepareWAMessageMedia(
-        { audio: audioBuffer, mimetype: AUDIO_MIMETYPE, seconds },
+        { audio: audioBuffer, mimetype: AUDIO_MIMETYPE, seconds, ptt: false },
         { upload },
     );
 
@@ -284,6 +285,11 @@ export async function sendAudioSticker(sock, jid, {
     stickerMessage.isAnimated = isAnimated;
     stickerMessage.width = 512;
     stickerMessage.height = 512;
+    // Fields native sound stickers carry; without them the phone can
+    // refuse tap-to-play ("Couldn't play sticker sound").
+    stickerMessage.premium = 0;
+    stickerMessage.emojis = '🔊';
+    stickerMessage.stickerSentTs = Date.now();
     stickerMessage.audioMessage = audioMedia.audioMessage;
 
     if (quoted?.key && quoted?.message) {

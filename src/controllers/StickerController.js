@@ -299,11 +299,12 @@ class StickerController {
             '-q:v', String(quality),
         ];
         const audioOpts = [
-            '-vn',
+            '-vn', '-map', '0:a:0',
+            '-af', 'afade=t=in:st=0:d=0.008',
             '-c:a', 'libopus',
             '-ar', '48000',
             '-ac', '1',
-            '-b:a', '64k',
+            '-b:a', '32k',
             '-vbr', 'on',
             '-compression_level', '10',
             '-frame_duration', '20',
@@ -519,11 +520,12 @@ class StickerController {
         await this._enqueueFfmpeg(() => this._runFfmpeg(
             ffmpeg(mediaPath)
                 .addOutputOptions([
-                    '-vn',
+                    '-vn', '-map', '0:a:0',
+                    '-af', 'afade=t=in:st=0:d=0.008',
                     '-c:a', 'libopus',
                     '-ar', '48000',
                     '-ac', '1',
-                    '-b:a', '64k',
+                    '-b:a', '32k',
                     '-vbr', 'on',
                     '-compression_level', '10',
                     '-frame_duration', '20',
