@@ -73,7 +73,13 @@ assert.strictEqual(comtradeCalls, 1, 'cooldown blocks repeat Comtrade calls');
 
 // Scheduler: rescheduling just after the 9:00 post must land on tomorrow
 // 9:00 IST, not 9:01 today (double post, 15 Dec 2026).
-const { msUntilSlot } = await import('../src/utils/exportScheduler.js');
+const { msUntilSlot, shouldPostOnBoot } = await import('../src/utils/exportScheduler.js');
+// One-shot boot post fires only when env date is today IST.
+const bootNow = new Date('2026-12-15T04:30:00Z'); // 10:00 IST 15 Dec
+assert.strictEqual(shouldPostOnBoot('2026-12-15', 'Asia/Kolkata', bootNow), true, 'boot post today');
+assert.strictEqual(shouldPostOnBoot('2026-12-14', 'Asia/Kolkata', bootNow), false, 'stale date never refires');
+assert.strictEqual(shouldPostOnBoot('', 'Asia/Kolkata', bootNow), false, 'empty env no boot post');
+assert.strictEqual(shouldPostOnBoot(undefined, 'Asia/Kolkata', bootNow), false, 'unset env no boot post');
 const slot = { hour: 9, minute: 0, weekday: null };
 const afterPost = Date.parse('2026-12-15T03:30:30Z'); // 9:00:30 IST
 assert.strictEqual(msUntilSlot(slot, 'Asia/Kolkata', afterPost),

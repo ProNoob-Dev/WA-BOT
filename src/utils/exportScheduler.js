@@ -31,10 +31,36 @@ export function msUntilSlot(slot, timezone, fromMs = Date.now()) {
     return 8 * 24 * 60 * 60 * 1000;
 }
 
+// One-shot manual re-post: EXPORT_POST_ON_BOOT=YYYY-MM-DD (IST) posts
+// today's products once shortly after boot. Date-specific, so a stale
+// env value can never re-fire on a later day.
+export function shouldPostOnBoot(envValue, timezone, now = new Date()) {
+    if (!envValue) return false;
+    const p = zonedParts(now, timezone);
+    const today = `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+    return envValue.trim() === today;
+}
+
 export function startExportScheduler({ getSock, groupManager, config }) {
     let timeout = null;
     let stopped = false;
     const timezone = config.NEWS_TIMEZONE || 'Asia/Kolkata';
+
+    const postToGroups = async (kind) => {
+        const sock = getSock();
+        const groups = await groupManager.getExportEnabledGroups();
+        if (!sock || !groups.length) return 0;
+        const text = kind === 'buyers'
+            ? await exportService.weeklyBuyers()
+            : await exportService.dailyProducts();
+        for (const g of groups) {
+            await sock.sendMessage(g.group_id, { text })
+                .catch((err) => logger.error(
+                    `Export post to ${g.group_id} failed: ${err.message}`));
+        }
+        logger.info(`🌍 Export ${kind} posted to ${groups.length} group(s)`);
+        return groups.length;
+    };
 
     const scheduleNext = () => {
         if (stopped) return;
@@ -48,19 +74,7 @@ export function startExportScheduler({ getSock, groupManager, config }) {
 
         timeout = setTimeout(async () => {
             try {
-                const sock = getSock();
-                const groups = await groupManager.getExportEnabledGroups();
-                if (sock && groups.length) {
-                    const text = next.slot.kind === 'buyers'
-                        ? await exportService.weeklyBuyers()
-                        : await exportService.dailyProducts();
-                    for (const g of groups) {
-                        await sock.sendMessage(g.group_id, { text })
-                            .catch((err) => logger.error(
-                                `Export post to ${g.group_id} failed: ${err.message}`));
-                    }
-                    logger.info(`🌍 Export ${next.slot.kind} posted to ${groups.length} group(s)`);
-                }
+                await postToGroups(next.slot.kind);
             } catch (err) {
                 logger.error(`Export scheduler error: ${err.message}`);
             } finally {
@@ -70,6 +84,27 @@ export function startExportScheduler({ getSock, groupManager, config }) {
     };
 
     scheduleNext();
+
+    if (shouldPostOnBoot(process.env.EXPORT_POST_ON_BOOT, timezone)) {
+        logger.info('🌍 EXPORT_POST_ON_BOOT matches today, one-shot products post in 60s');
+        let attempts = 0;
+        const tryPost = async () => {
+            if (stopped) return;
+            attempts += 1;
+            try {
+                if (await postToGroups('products')) {
+                    logger.info('🌍 Export one-shot boot post done');
+                    return;
+                }
+                logger.warn(`Export one-shot boot post: no socket/groups yet (attempt ${attempts})`);
+            } catch (err) {
+                logger.error(`Export one-shot boot post error: ${err.message}`);
+            }
+            if (attempts < 10) setTimeout(tryPost, 30_000);
+            else logger.error('Export one-shot boot post gave up after 10 attempts');
+        };
+        setTimeout(tryPost, 60_000);
+    }
     return {
         stop: () => {
             stopped = true;
