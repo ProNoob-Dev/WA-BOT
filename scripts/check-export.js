@@ -54,7 +54,7 @@ assert.ok(deep.includes('EXPORT: TURMERIC'), 'deep dive header');
 assert.ok(deep.includes('Live buy leads'), 'deep dive includes real leads');
 
 // 429 from Comtrade: stop after one call, no other-year retry burst,
-// and the estimates fallback is not cached for the day.
+// and fall back to the bundled annual snapshot (still real data).
 let comtradeCalls = 0;
 const limited = new ExportService({
     llm: { async completeChat() { return { text: '1. *Turmeric*' }; } },
@@ -66,9 +66,20 @@ const limited = new ExportService({
     } },
 });
 const fallback = await limited.dailyProducts();
-assert.ok(!fallback.includes('UN Comtrade'), '429 falls back to estimates');
+assert.ok(fallback.includes('UN Comtrade'), '429 falls back to bundled snapshot');
 assert.strictEqual(comtradeCalls, 1, 'one Comtrade call before cooldown');
 await limited.dailyProducts();
 assert.strictEqual(comtradeCalls, 1, 'cooldown blocks repeat Comtrade calls');
+
+// Scheduler: rescheduling just after the 9:00 post must land on tomorrow
+// 9:00 IST, not 9:01 today (double post, 15 Dec 2026).
+const { msUntilSlot } = await import('../src/utils/exportScheduler.js');
+const slot = { hour: 9, minute: 0, weekday: null };
+const afterPost = Date.parse('2026-12-15T03:30:30Z'); // 9:00:30 IST
+assert.strictEqual(msUntilSlot(slot, 'Asia/Kolkata', afterPost),
+    Date.parse('2026-12-16T03:30:00Z') - afterPost, 'next slot is tomorrow 9:00 IST');
+const beforePost = Date.parse('2026-12-15T03:29:30Z'); // 8:59:30 IST
+assert.strictEqual(msUntilSlot(slot, 'Asia/Kolkata', beforePost), 30_000,
+    'fires at 9:00:00 IST sharp');
 
 console.log('✓ export checks passed');

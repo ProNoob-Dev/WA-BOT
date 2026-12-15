@@ -13,13 +13,18 @@ const SLOTS = [
     { hour: 9, minute: 5, weekday: 'Mon', kind: 'buyers' },
 ];
 
-function msUntilSlot(slot, timezone, fromMs = Date.now()) {
-    for (let addMin = 0; addMin <= 8 * 24 * 60; addMin++) {
-        const candidate = new Date(fromMs + addMin * 60_000);
+// Delay to the START of the next slot minute, strictly after fromMs.
+// The old addMin-from-now version matched the current minute again when
+// rescheduling right after a post (9:00:30 -> "next" 9:01), double-posting
+// on 15 Dec 2026. Epoch minute boundaries align with local ones in IST.
+export function msUntilSlot(slot, timezone, fromMs = Date.now()) {
+    const minuteStart = fromMs - (fromMs % 60_000);
+    for (let addMin = 1; addMin <= 8 * 24 * 60; addMin++) {
+        const candidate = new Date(minuteStart + addMin * 60_000);
         const p = zonedParts(candidate, timezone);
         if (p.hour === slot.hour && p.minute === slot.minute) {
             if (!slot.weekday || weekdayShortInTimezone(candidate, timezone) === slot.weekday) {
-                return Math.max(addMin, 1) * 60_000;
+                return candidate.getTime() - fromMs;
             }
         }
     }

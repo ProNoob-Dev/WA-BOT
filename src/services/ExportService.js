@@ -6,14 +6,19 @@
  *                      week's rotating beginner products
  *   /export <product>  deep dive + real buy leads for that product
  *
- * If a fetch fails the LLM answers from general knowledge and the
- * message footer says estimates only. Products cached per IST day,
+ * If the live fetch fails, a bundled annual Comtrade snapshot
+ * (comtradeSnapshot.json) grounds the answer instead. Products cached per IST day,
  * buyers per ISO week, so repeat commands give the same answer.
  */
 
 import axios from 'axios';
 import AssistLlmRouter from './AssistLlmRouter.js';
 import { logger } from '../utils/logger.js';
+// Annual Comtrade snapshot bundled as fallback: Koyeb's shared egress IP
+// gets 429 from the preview API even on the first call of the day
+// (seen 14 + 15 Dec 2026), while the same call works from elsewhere.
+// Live API is still tried first; refresh this file when a new year lands.
+import BUNDLED_SNAP from './comtradeSnapshot.json' with { type: 'json' };
 
 const BAR = '━'.repeat(27);
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36';
@@ -87,7 +92,7 @@ export class ExportService {
         if (this._snap) return this._snap;
         // Preview API rate-limits hard (429 seen live 14 Dec): after a 429
         // stop calling it for hours instead of retrying other years.
-        if (Date.now() < this._comtradeCooldownUntil) return null;
+        if (Date.now() < this._comtradeCooldownUntil) return BUNDLED_SNAP;
         const thisYear = new Date().getFullYear();
         for (const year of [thisYear - 1, thisYear - 2]) {
             try {
@@ -112,11 +117,11 @@ export class ExportService {
                 logger.warn(`Export Comtrade ${year} failed: ${err.message}`);
                 if (err.response?.status === 429) {
                     this._comtradeCooldownUntil = Date.now() + 6 * 3600e3;
-                    return null;
+                    return BUNDLED_SNAP;
                 }
             }
         }
-        return null;
+        return BUNDLED_SNAP;
     }
 
     /** Real buy leads from an ExportersIndia product page. */
