@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert';
 process.env.GITHUB_TOKEN = 'bad-token-for-check';
-const { AgentSkillsService, formatStars, agentsFor } = await import('../src/services/AgentSkillsService.js');
+const { AgentSkillsService, formatStars, agentsFor, extractGithubRepos, parseRedditPosts } = await import('../src/services/AgentSkillsService.js');
 
 const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
 const item = (full_name, stars, description, topics = [], createdDaysAgo = 400) => ({
@@ -36,6 +36,12 @@ const TRENDING_ITEMS = [
 let searchCalls = 0;
 const fakeHttp = {
     async get(url, opts) {
+        if (url.includes('reddit.com')) {
+            assert.ok(!opts?.headers?.Authorization, 'github token never sent to reddit');
+            const e = new Error('Request failed with status code 403');
+            e.response = { status: 403 };
+            throw e;
+        }
         if (url.includes('/search/repositories')) {
             searchCalls += 1;
             const q = opts?.params?.q || '';
@@ -122,6 +128,7 @@ assert.ok(fallbackText.includes('laziest senior dev'), 'fallback to repo descrip
 // Search down: seed repos fetched individually, stars still real.
 const seedHttp = {
     async get(url) {
+        if (url.includes('reddit.com')) throw new Error('blocked');
         if (url.includes('/search/repositories')) throw new Error('rate limited');
         if (url.includes('/readme')) return { data: 'readme' };
         const full = url.split('/repos/')[1];
@@ -160,6 +167,56 @@ assert.ok(snapPool.every((r) => r.stars >= 100 && r.description), 'snapshot entr
 const snapMix = await downSvc.pick();
 assert.strictEqual(snapMix.length, 3, 'snapshot mix has 3');
 assert.ok(snapMix[2].trending, 'snapshot fallback still mixes trending');
+
+// Reddit trending: extract, parse/rank, enrich, tag, fallback.
+assert.deepStrictEqual(
+    extractGithubRepos('see https://github.com/foo/bar-skill. and github.com/foo/bar-skill/tree/main and github.com/topics/claude'),
+    ['foo/bar-skill'], 'extract dedupes, strips punctuation, skips reserved');
+const redditListing = { data: { children: [
+    { data: { title: 'Low post', selftext: 'github.com/low/skill', url: '', ups: 10, created_utc: 2000 } },
+    { data: { title: 'Top skill share', selftext: 'Try https://github.com/redditstar/hot-skill today', url: '', ups: 900, created_utc: 1000 } },
+    { data: { title: 'No link post', selftext: 'just talk', url: '', ups: 5000, created_utc: 3000 } },
+    { data: { title: 'Stickied', selftext: 'github.com/mod/post', url: '', ups: 9999, created_utc: 4000, stickied: true } },
+] } };
+const parsed = parseRedditPosts(redditListing);
+assert.deepStrictEqual(parsed.map((x) => x.repos[0]), ['redditstar/hot-skill', 'low/skill'],
+    'reddit posts ranked by upvotes, linkless/stickied dropped');
+
+const redditHttp = {
+    async get(url, opts) {
+        if (url.includes('reddit.com')) {
+            assert.ok(url.includes('/r/claudeskills/top.json'), 'reddit top endpoint');
+            assert.strictEqual(opts.params.t, 'week');
+            return { data: redditListing };
+        }
+        if (url.includes('/repos/redditstar/hot-skill/readme')) return { data: 'real readme text' };
+        if (url.includes('/repos/redditstar/hot-skill')) {
+            return { data: item('redditstar/hot-skill', 321, 'A hot skill shared on Reddit for Claude.', ['claude'], 20) };
+        }
+        if (url.includes('/repos/low/skill')) {
+            return { data: item('low/skill', 5, 'Too few stars.', ['claude'], 20) };
+        }
+        return fakeHttp.get(url, opts);
+    },
+};
+let redditExplainBlock = '';
+const redditLlm = { async completeChat({ userBlock }) {
+    redditExplainBlock = userBlock;
+    return { text: 'A hot skill for Claude users.\nIt helps with daily work.\nBest for Claude Code users.' };
+} };
+const redditSvc = new AgentSkillsService({ llm: redditLlm, http: redditHttp });
+const redditMix = await redditSvc.pick();
+assert.deepStrictEqual(redditMix.map((r) => r.fullName),
+    ['DietrichGebert/ponytail', 'anthropics/skills', 'redditstar/hot-skill'],
+    'mix: 2 popular + 1 reddit trending (low-star reddit repo filtered)');
+assert.strictEqual(redditMix[2].source, 'reddit');
+const redditText = await redditSvc.formatPost(redditMix);
+assert.ok(redditText.includes('🔥 Trending · Reddit'), 'reddit trending tag in post');
+assert.ok(redditExplainBlock.includes('Reddit post title: Top skill share'), 'explain grounded in reddit title');
+
+// Reddit blocked (default fakeHttp 403): GitHub velocity fallback already
+// proven by mix above; assert source is not reddit there.
+assert.ok(!mix[2].source, 'reddit down -> github velocity trending, untagged source');
 
 // Scheduler slots: Mon/Wed/Fri 10:00 IST only.
 const { msUntilSlot } = await import('../src/utils/exportScheduler.js');

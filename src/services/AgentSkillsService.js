@@ -1,6 +1,9 @@
 /**
  * Agent skills auto-post (/skills, /skillson) — real GitHub data only.
- * Mix per post: 2 most popular (stars) + 1 fresh trending (created
+ * Mix per post: 2 most popular (stars) + 1 trending. Trending tries
+ * Reddit r/claudeskills top-of-week first (GitHub links in posts,
+ * ranked by upvotes, tagged 🔥 Trending · Reddit); if Reddit is
+ * unreachable/blocked, falls back to fresh GitHub repos (created
  * <=90d, stars>50, ranked by stars/day, tagged 🔥 Trending).
  * Pools from GitHub Search API, cached per IST day. Never invented.
  * Explanation: LLM English rewrite grounded strictly in the repo
@@ -32,6 +35,11 @@ const QUERIES = [
     'topic:cursor-rules stars:>100 fork:false archived:false',
 ];
 const TRENDING_TOPICS = ['agent-skills', 'claude-skills'];
+const REDDIT_URL = 'https://www.reddit.com/r/claudeskills/top.json';
+const REDDIT_HEADERS = {
+    Accept: 'application/json',
+    'User-Agent': 'whatsapp-course-bot/1.0 (agent skills trending)',
+};
 
 // Known real repos, only used when search fails (stars still live-fetched).
 const SEED_REPOS = [
@@ -93,7 +101,42 @@ function mapItem(item) {
         pushedAt: item.pushed_at || '',
         createdAt: item.created_at || '',
         url: item.html_url,
+        fork: !!item.fork,
+        archived: !!item.archived,
     };
+}
+
+const GH_RESERVED = new Set(['topics', 'search', 'orgs', 'users', 'features', 'about', 'login', 'join', 'settings', 'marketplace', 'explore', 'sponsors', 'collections', 'trending', 'apps']);
+
+/** owner/repo pairs from github.com links in text, deduped. */
+export function extractGithubRepos(text) {
+    const out = [];
+    const seen = new Set();
+    for (const m of String(text || '').matchAll(/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/g)) {
+        const owner = m[1];
+        const repo = m[2].replace(/\.git$/, '').replace(/[.)\]]+$/, '');
+        const full = `${owner}/${repo}`;
+        if (GH_RESERVED.has(owner.toLowerCase()) || !repo || seen.has(full.toLowerCase())) continue;
+        seen.add(full.toLowerCase());
+        out.push(full);
+    }
+    return out;
+}
+
+/** Reddit Listing -> posts with GitHub links, upvotes desc, newest tie-break. */
+export function parseRedditPosts(data) {
+    const children = data?.data?.children || [];
+    return children
+        .map((c) => c.data || {})
+        .filter((d) => !d.stickied)
+        .map((d) => ({
+            title: d.title || '',
+            ups: d.ups || d.score || 0,
+            createdUtc: d.created_utc || 0,
+            repos: extractGithubRepos(`${d.title || ''} ${d.selftext || ''} ${d.url || ''}`),
+        }))
+        .filter((d) => d.repos.length)
+        .sort((a, b) => b.ups - a.ups || b.createdUtc - a.createdUtc);
 }
 
 export class AgentSkillsService {
@@ -136,7 +179,49 @@ export class AgentSkillsService {
         return pool;
     }
 
-    /** Today's pools: popular (stars desc) + trending (stars/day desc). */
+    /**
+     * Trending from Reddit r/claudeskills top-of-week: GitHub links in
+     * posts, enriched via GitHub API, ranked by post upvotes.
+     * Returns [] on any failure (blocked/rate-limited/no usable links).
+     * Never sends the GitHub token to Reddit (direct http, own headers).
+     */
+    async _redditTrending() {
+        let posts;
+        try {
+            const resp = await this.http.get(REDDIT_URL, {
+                params: { t: 'week', limit: 50, raw_json: 1 },
+                headers: REDDIT_HEADERS,
+                timeout: 10000,
+            });
+            posts = parseRedditPosts(resp.data);
+        } catch (err) {
+            logger.warn(`Agent skills Reddit fetch failed: ${err.message}`);
+            return [];
+        }
+        const out = [];
+        const seen = new Set();
+        for (const post of posts) {
+            for (const fullName of post.repos) {
+                if (out.length >= 10 || seen.has(fullName.toLowerCase())) continue;
+                seen.add(fullName.toLowerCase());
+                try {
+                    const resp = await this._get(`https://api.github.com/repos/${fullName}`);
+                    if (!resp.data?.full_name) continue;
+                    const repo = mapItem(resp.data);
+                    if (!repo.description || repo.stars < 25 || repo.fork || repo.archived) continue;
+                    if (repo.pushedAt && Date.parse(repo.pushedAt) < Date.now() - 180 * 86400000) continue;
+                    out.push({ ...repo, source: 'reddit', redditTitle: post.title, redditUps: post.ups });
+                } catch (err) {
+                    logger.warn(`Agent skills Reddit enrich ${fullName} failed: ${err.message}`);
+                }
+            }
+            if (out.length >= 10) break;
+        }
+        if (out.length) logger.info(`Agent skills trending source: Reddit r/claudeskills (${out.length} repos)`);
+        return out;
+    }
+
+    /** Today's pools: popular (stars desc) + trending (Reddit, else stars/day). */
     async pools() {
         const day = istDateKey();
         if (this._poolCache?.day === day) return this._poolCache;
@@ -169,7 +254,9 @@ export class AgentSkillsService {
         }
         let trending = [...trendByName.values()];
         let base = Date.now();
+        let fromSnapshot = false;
         if (!pool.length && !trending.length) {
+            fromSnapshot = true;
             logger.warn(`Agent skills: GitHub unreachable, using bundled snapshot (${snapshot.fetchedAt})`);
             pool = snapshot.pool;
             trending = snapshot.trending || [];
@@ -177,13 +264,20 @@ export class AgentSkillsService {
         }
         // Trending search failed but popular worked: derive from pool ages.
         if (!trending.length) trending = pool;
+        // Reddit is the preferred trending source; GitHub velocity is fallback.
+        // Skipped on snapshot (GitHub down, enrich would fail anyway).
+        let redditTrending = [];
+        if (!fromSnapshot) redditTrending = await this._redditTrending();
+        if (!redditTrending.length && !fromSnapshot) {
+            logger.info('Agent skills trending source: GitHub velocity (Reddit unavailable)');
+        }
 
         pool = pool
             .filter((r) => r.description && r.stars >= 100)
             .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= base - 180 * 86400000)
             .sort((a, b) => b.stars - a.stars)
             .slice(0, 60);
-        trending = trending
+        trending = redditTrending.length ? redditTrending : trending
             .filter((r) => r.description && r.stars > 50 && r.createdAt)
             .filter((r) => Date.parse(r.createdAt) >= base - 90 * 86400000)
             .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= base - 45 * 86400000)
@@ -224,7 +318,7 @@ export class AgentSkillsService {
             const { text: out } = await this.llm.completeChat({
                 systemPrompt: SYSTEM,
                 history: [],
-                userBlock: `Repo: ${repo.fullName}\nDescription: ${repo.description}\nREADME excerpt: ${readme || '(none)'}`,
+                userBlock: `Repo: ${repo.fullName}\nDescription: ${repo.description}${repo.redditTitle ? `\nReddit post title: ${repo.redditTitle}` : ''}\nREADME excerpt: ${readme || '(none)'}`,
                 maxTokens: 220,
                 temperature: 0.5,
                 maxChars: 600,
@@ -272,7 +366,7 @@ export class AgentSkillsService {
         const lines = ["🤖 *Today's Best Agent Skills*", ''];
         for (let i = 0; i < repos.length; i++) {
             const repo = repos[i];
-            lines.push(`${i + 1}. *${prettyName(repo.name)}* — ${agentsFor(repo)}${repo.trending ? ' · 🔥 Trending' : ''}`);
+            lines.push(`${i + 1}. *${prettyName(repo.name)}* — ${agentsFor(repo)}${repo.trending ? ` · 🔥 Trending${repo.source === 'reddit' ? ' · Reddit' : ''}` : ''}`);
             lines.push(await this.explain(repo));
             lines.push(`⭐ ${formatStars(repo.stars)} stars | github.com/${repo.fullName}`);
             lines.push('');
