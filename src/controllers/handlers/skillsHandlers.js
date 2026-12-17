@@ -1,6 +1,6 @@
 /**
  * /skills — today's best agent skills (anyone, any chat).
- * /skillson /skillsoff — daily 10 AM IST auto-post per group,
+ * /skillson /skillsoff — Mon/Wed/Fri 10 AM IST auto-post per group,
  * staff only, independent of /activate (like /exporton).
  * Per-group dedup: a skill posts once per group.
  */
@@ -36,7 +36,7 @@ export async function handleSkillsOn(sock, chatId, senderJid, { groupManager, or
             chatId, groupName, true, extractPhoneNumber(senderJid));
         await sock.sendMessage(chatId, {
             text: `${BAR}\n✅ *AGENT SKILLS DAILY ON* ✅\n${BAR}\n\n` +
-                '🤖 Best agent skills (Cursor, Claude, Gemini) will auto-post here every morning at 10 AM.\n' +
+                '🤖 Best agent skills (Cursor, Claude, Gemini) will auto-post here every Mon, Wed and Fri at 10 AM.\n' +
                 'Each skill comes with an explanation, stars and GitHub link. No repeats.\n\n' +
                 '💡 Use `/skillsoff` to stop',
         }, { quoted: originalMsg });
@@ -45,7 +45,7 @@ export async function handleSkillsOn(sock, chatId, senderJid, { groupManager, or
     } catch (error) {
         logger.error(`Error enabling agent skills daily: ${error.message}`);
         await sock.sendMessage(chatId, {
-            text: '⚠️ Could not fetch skills data right now (GitHub unreachable). Auto-post will try tomorrow at 10 AM, or try `/skills` again later.',
+            text: '⚠️ Could not fetch skills data right now (GitHub unreachable). Auto-post will try on the next Mon/Wed/Fri at 10 AM, or try `/skills` again later.',
         }, { quoted: originalMsg }).catch(() => {});
     }
 }
@@ -57,7 +57,7 @@ export async function handleSkillsOff(sock, chatId, senderJid, { groupManager, o
             chatId, groupName, false, extractPhoneNumber(senderJid));
         await sock.sendMessage(chatId, {
             text: `${BAR}\nℹ️ *AGENT SKILLS DAILY OFF* ℹ️\n${BAR}\n\n` +
-                'Daily agent skills auto-post is off. The `/skills` command will still work.',
+                'Agent skills auto-post is off. The `/skills` command will still work.',
         }, { quoted: originalMsg });
     } catch (error) {
         logger.error(`Error disabling agent skills daily: ${error.message}`);

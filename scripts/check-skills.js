@@ -106,11 +106,15 @@ const downSvc = new AgentSkillsService({
 });
 await assert.rejects(() => downSvc.pool(), /GitHub unreachable/);
 
-// Scheduler slot: 10:00 IST, rescheduling after post lands tomorrow.
+// Scheduler slots: Mon/Wed/Fri 10:00 IST only.
 const { msUntilSlot } = await import('../src/utils/exportScheduler.js');
-const slot = { hour: 10, minute: 0, weekday: null };
-const afterPost = Date.parse('2026-12-17T04:30:30Z'); // 10:00:30 IST
-assert.strictEqual(msUntilSlot(slot, 'Asia/Kolkata', afterPost),
-    Date.parse('2026-12-18T04:30:00Z') - afterPost, 'next slot tomorrow 10:00 IST');
+const slots = ['Mon', 'Wed', 'Fri'].map((weekday) => ({ hour: 10, minute: 0, weekday }));
+const nextDelay = (from) => Math.min(...slots.map((s) => msUntilSlot(s, 'Asia/Kolkata', from)));
+const thu = Date.parse('2026-12-17T04:30:30Z'); // Thu 10:00:30 IST
+assert.strictEqual(nextDelay(thu),
+    Date.parse('2026-12-18T04:30:00Z') - thu, 'Thu -> Fri 10:00 IST');
+const friAfter = Date.parse('2026-12-18T04:30:30Z'); // Fri 10:00:30 IST
+assert.strictEqual(nextDelay(friAfter),
+    Date.parse('2026-12-21T04:30:00Z') - friAfter, 'Fri after post -> Mon 10:00 IST');
 
 console.log('✓ agent skills checks passed');

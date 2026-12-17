@@ -297,14 +297,14 @@ export const COMMAND_REGISTRY = [
         key: 'skillson',
         scope: 'group_only',
         role: 'staff',
-        help: 'Daily agent skills auto-post ON (10 AM) — no /activate needed',
+        help: 'Agent skills auto-post ON (Mon/Wed/Fri 10 AM) — no /activate needed',
     },
     {
         names: ['/skillsoff'],
         key: 'skillsoff',
         scope: 'group_only',
         role: 'staff',
-        help: 'Daily agent skills auto-post OFF',
+        help: 'Agent skills auto-post OFF',
     },
     {
         names: ['/nosticker'],
