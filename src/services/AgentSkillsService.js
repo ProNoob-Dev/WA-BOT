@@ -372,7 +372,7 @@ export class AgentSkillsService {
             lines.push(`⭐ ${formatStars(repo.stars)} stars | github.com/${repo.fullName}`);
             lines.push('');
         }
-        lines.push('New skills here every Mon, Wed and Fri at 10 AM. Use `/skillsoff` to stop.');
+        lines.push('New skills here every Mon, Wed and Fri at 10:17 AM. Use `/skillsoff` to stop.');
         return lines.join('\n').trim();
     }
 

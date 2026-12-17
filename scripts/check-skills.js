@@ -224,15 +224,15 @@ assert.ok(redditExplainBlock.includes('Reddit post title: Top skill share'), 'ex
 // Reddit blocked (default fakeHttp 403): slot filled from GitHub.
 assert.strictEqual(mix[2].source, 'github', 'reddit down -> github fills slot');
 
-// Scheduler slots: Mon/Wed/Fri 10:00 IST only.
+// Scheduler slots: Mon/Wed/Fri 10:17 IST only (real SLOTS from scheduler).
 const { msUntilSlot } = await import('../src/utils/exportScheduler.js');
-const slots = ['Mon', 'Wed', 'Fri'].map((weekday) => ({ hour: 10, minute: 0, weekday }));
+const { SLOTS: slots } = await import('../src/utils/skillsScheduler.js');
 const nextDelay = (from) => Math.min(...slots.map((s) => msUntilSlot(s, 'Asia/Kolkata', from)));
-const thu = Date.parse('2026-12-17T04:30:30Z'); // Thu 10:00:30 IST
+const thu = Date.parse('2026-12-17T04:47:30Z'); // Thu 10:17:30 IST
 assert.strictEqual(nextDelay(thu),
-    Date.parse('2026-12-18T04:30:00Z') - thu, 'Thu -> Fri 10:00 IST');
-const friAfter = Date.parse('2026-12-18T04:30:30Z'); // Fri 10:00:30 IST
+    Date.parse('2026-12-18T04:47:00Z') - thu, 'Thu -> Fri 10:17 IST');
+const friAfter = Date.parse('2026-12-18T04:47:30Z'); // Fri 10:17:30 IST
 assert.strictEqual(nextDelay(friAfter),
-    Date.parse('2026-12-21T04:30:00Z') - friAfter, 'Fri after post -> Mon 10:00 IST');
+    Date.parse('2026-12-21T04:47:00Z') - friAfter, 'Fri after post -> Mon 10:17 IST');
 
 console.log('✓ agent skills checks passed');

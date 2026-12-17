@@ -1,5 +1,5 @@
 /**
- * Agent skills auto-post scheduler: Mon/Wed/Fri 10:00 IST, top 4 skills to every
+ * Agent skills auto-post scheduler: Mon/Wed/Fri 10:17 IST, top 4 skills to every
  * /skillson group. Independent of /activate (like /exporton).
  * Slot math reuses exportScheduler.msUntilSlot (no double-post).
  */
@@ -8,7 +8,7 @@ import { logger } from './logger.js';
 import { msUntilSlot } from './exportScheduler.js';
 import { postSkillsToGroup } from '../controllers/handlers/skillsHandlers.js';
 
-const SLOTS = ['Mon', 'Wed', 'Fri'].map((weekday) => ({ hour: 10, minute: 0, weekday }));
+export const SLOTS = ['Mon', 'Wed', 'Fri'].map((weekday) => ({ hour: 10, minute: 17, weekday }));
 
 export function startSkillsScheduler({ getSock, groupManager, config }) {
     let timeout = null;
