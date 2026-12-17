@@ -1,5 +1,5 @@
 /**
- * Agent skills auto-post scheduler: Mon/Wed/Fri 10:00 IST, top 3 skills to every
+ * Agent skills auto-post scheduler: Mon/Wed/Fri 10:00 IST, top 4 skills to every
  * /skillson group. Independent of /activate (like /exporton).
  * Slot math reuses exportScheduler.msUntilSlot (no double-post).
  */

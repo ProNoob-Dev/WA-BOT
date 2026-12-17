@@ -81,19 +81,22 @@ assert.ok(agentsFor(pool[0]).includes('Cursor'), 'cursor from topics');
 assert.strictEqual(agentsFor(pool.find((r) => r.fullName === 'anthropics/skills')),
     'AI agents', 'unknown agents fallback');
 
-// Mix pick: 2 popular + 1 trending (velocity winner, tagged).
+// Mix pick total 4, Reddit blocked: 2 popular + 2 GitHub trending
+// (Reddit slot fills from GitHub velocity pool, velocity order).
 const mix = await svc.pick();
 assert.deepStrictEqual(mix.map((r) => r.fullName),
-    ['DietrichGebert/ponytail', 'anthropics/skills', 'someone/fresh-fast'], 'mix 2 popular + 1 trending');
-assert.ok(mix[2].trending, 'trending pick tagged');
+    ['DietrichGebert/ponytail', 'anthropics/skills', 'someone/fresh-fast', 'someone/fresh-slow'],
+    'mix total 4, reddit down fills from github trending');
+assert.ok(mix[2].trending && mix[3].trending, 'trending picks tagged');
+assert.strictEqual(mix[2].source, 'github');
 assert.ok(!mix[0].trending && !mix[1].trending, 'popular picks untagged');
 
 // Dedup: exclude posted popular + trending, pick next ones.
 const picked = await svc.pick(new Set(['DietrichGebert/ponytail', 'anthropics/skills', 'someone/fresh-fast']));
 assert.deepStrictEqual(picked.map((r) => r.fullName),
-    ['Leonxlnx/taste-skill', 'someone/gemini-skill', 'someone/fresh-slow'], 'dedup mix skips posted');
+    ['Leonxlnx/taste-skill', 'someone/gemini-skill', 'someone/fresh-slow'], 'dedup mix skips posted, only 3 left');
 
-// Trending empty: fall back to 3rd popular, no tag.
+// Trending empty: fill all 4 from popular, no tag.
 const noTrendHttp = {
     async get(url, opts) {
         if (url.includes('/search/repositories') && (opts?.params?.q || '').includes('created:')) {
@@ -105,7 +108,8 @@ const noTrendHttp = {
 const noTrendSvc = new AgentSkillsService({ llm: fakeLlm, http: noTrendHttp });
 const noTrendPick = await noTrendSvc.pick();
 assert.deepStrictEqual(noTrendPick.map((r) => r.fullName),
-    ['DietrichGebert/ponytail', 'anthropics/skills', 'Leonxlnx/taste-skill'], 'no trending -> 3 popular');
+    ['DietrichGebert/ponytail', 'anthropics/skills', 'Leonxlnx/taste-skill', 'someone/gemini-skill'],
+    'no trending -> 4 popular');
 assert.ok(noTrendPick.every((r) => !r.trending), 'fallback picks untagged');
 
 const { text } = await svc.postForGroup(null, null);
@@ -114,7 +118,7 @@ assert.ok(text.includes('*Ponytail* — Claude, Cursor'), 'name + agents line');
 assert.ok(text.includes('write less, better code'), 'well-explained description');
 assert.ok(text.includes('⭐ 215k stars | github.com/DietrichGebert/ponytail'), 'stars + link');
 assert.ok(text.includes('/skillsoff'), 'footer');
-assert.ok(text.includes('🔥 Trending'), 'trending tag visible in post');
+assert.ok(text.includes('🔥 Trending · GitHub'), 'github trending tag visible in post');
 console.log('--- sample post ---\n' + text + '\n-------------------');
 
 // LLM down: fall back to raw repo description, never invent.
@@ -165,8 +169,9 @@ const snapPool = await downSvc.pool();
 assert.ok(snapPool.length >= 30, 'snapshot fallback pool');
 assert.ok(snapPool.every((r) => r.stars >= 100 && r.description), 'snapshot entries real + described');
 const snapMix = await downSvc.pick();
-assert.strictEqual(snapMix.length, 3, 'snapshot mix has 3');
-assert.ok(snapMix[2].trending, 'snapshot fallback still mixes trending');
+assert.strictEqual(snapMix.length, 4, 'snapshot mix has 4');
+assert.ok(snapMix[2].trending && snapMix[3].trending, 'snapshot fallback still mixes trending');
+assert.strictEqual(snapMix[2].source, 'github', 'snapshot reddit slot fills from github');
 
 // Reddit trending: extract, parse/rank, enrich, tag, fallback.
 assert.deepStrictEqual(
@@ -201,22 +206,23 @@ const redditHttp = {
 };
 let redditExplainBlock = '';
 const redditLlm = { async completeChat({ userBlock }) {
-    redditExplainBlock = userBlock;
+    redditExplainBlock += userBlock + '\n';
     return { text: 'A hot skill for Claude users.\nIt helps with daily work.\nBest for Claude Code users.' };
 } };
 const redditSvc = new AgentSkillsService({ llm: redditLlm, http: redditHttp });
 const redditMix = await redditSvc.pick();
 assert.deepStrictEqual(redditMix.map((r) => r.fullName),
-    ['DietrichGebert/ponytail', 'anthropics/skills', 'redditstar/hot-skill'],
-    'mix: 2 popular + 1 reddit trending (low-star reddit repo filtered)');
+    ['DietrichGebert/ponytail', 'anthropics/skills', 'redditstar/hot-skill', 'someone/fresh-fast'],
+    'mix total 4: 2 popular + 1 reddit + 1 github trending');
 assert.strictEqual(redditMix[2].source, 'reddit');
+assert.strictEqual(redditMix[3].source, 'github');
 const redditText = await redditSvc.formatPost(redditMix);
 assert.ok(redditText.includes('🔥 Trending · Reddit'), 'reddit trending tag in post');
+assert.ok(redditText.includes('🔥 Trending · GitHub'), 'github trending tag in post');
 assert.ok(redditExplainBlock.includes('Reddit post title: Top skill share'), 'explain grounded in reddit title');
 
-// Reddit blocked (default fakeHttp 403): GitHub velocity fallback already
-// proven by mix above; assert source is not reddit there.
-assert.ok(!mix[2].source, 'reddit down -> github velocity trending, untagged source');
+// Reddit blocked (default fakeHttp 403): slot filled from GitHub.
+assert.strictEqual(mix[2].source, 'github', 'reddit down -> github fills slot');
 
 // Scheduler slots: Mon/Wed/Fri 10:00 IST only.
 const { msUntilSlot } = await import('../src/utils/exportScheduler.js');

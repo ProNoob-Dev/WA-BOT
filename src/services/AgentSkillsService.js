@@ -1,10 +1,10 @@
 /**
  * Agent skills auto-post (/skills, /skillson) — real GitHub data only.
- * Mix per post: 2 most popular (stars) + 1 trending. Trending tries
- * Reddit r/claudeskills top-of-week first (GitHub links in posts,
- * ranked by upvotes, tagged 🔥 Trending · Reddit); if Reddit is
- * unreachable/blocked, falls back to fresh GitHub repos (created
- * <=90d, stars>50, ranked by stars/day, tagged 🔥 Trending).
+ * Mix per post, total 4: 2 most popular (stars) + 1 Reddit trending
+ * (r/claudeskills top-of-week, GitHub links in posts, ranked by
+ * upvotes, tagged 🔥 Trending · Reddit) + 1 GitHub trending (fresh
+ * repos created <=90d, stars>50, ranked by stars/day, tagged
+ * 🔥 Trending · GitHub). Missing slots fill from the other pools.
  * Pools from GitHub Search API, cached per IST day. Never invented.
  * Explanation: LLM English rewrite grounded strictly in the repo
  * description + README excerpt; falls back to the raw description.
@@ -143,7 +143,7 @@ export class AgentSkillsService {
     constructor({ llm = null, http = axios } = {}) {
         this.llm = llm || new AssistLlmRouter();
         this.http = http;
-        this._poolCache = null; // { day, pool, trending }
+        this._poolCache = null; // { day, pool, trending, redditTrending }
         this._explainCache = new Map(); // fullName -> text (per process)
     }
 
@@ -264,12 +264,12 @@ export class AgentSkillsService {
         }
         // Trending search failed but popular worked: derive from pool ages.
         if (!trending.length) trending = pool;
-        // Reddit is the preferred trending source; GitHub velocity is fallback.
-        // Skipped on snapshot (GitHub down, enrich would fail anyway).
+        // Reddit trending slot; skipped on snapshot (GitHub down, enrich
+        // would fail anyway). Empty -> slot fills from GitHub trending.
         let redditTrending = [];
         if (!fromSnapshot) redditTrending = await this._redditTrending();
         if (!redditTrending.length && !fromSnapshot) {
-            logger.info('Agent skills trending source: GitHub velocity (Reddit unavailable)');
+            logger.info('Agent skills Reddit trending unavailable, slot fills from GitHub trending');
         }
 
         pool = pool
@@ -277,7 +277,7 @@ export class AgentSkillsService {
             .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= base - 180 * 86400000)
             .sort((a, b) => b.stars - a.stars)
             .slice(0, 60);
-        trending = redditTrending.length ? redditTrending : trending
+        trending = trending
             .filter((r) => r.description && r.stars > 50 && r.createdAt)
             .filter((r) => Date.parse(r.createdAt) >= base - 90 * 86400000)
             .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= base - 45 * 86400000)
@@ -285,7 +285,7 @@ export class AgentSkillsService {
             .slice(0, 30);
         if (!pool.length && !trending.length) throw new Error('No agent skills repos passed filters');
 
-        this._poolCache = { day, pool, trending };
+        this._poolCache = { day, pool, trending, redditTrending };
         return this._poolCache;
     }
 
@@ -332,27 +332,28 @@ export class AgentSkillsService {
         return text;
     }
 
-    /** Mix: 2 popular + 1 trending (tagged), dedup-aware, with fallbacks. */
-    async pick(exclude = new Set(), count = 3) {
-        const { pool, trending } = await this.pools();
-        const take = (list, n, taken, tag = false) => {
+    /** Mix total 4: 2 popular + 1 Reddit trending + 1 GitHub trending. */
+    async pick(exclude = new Set(), count = 4) {
+        const { pool, trending, redditTrending = [] } = await this.pools();
+        const take = (list, n, taken, tagSource = null) => {
             const out = [];
             for (const r of list) {
                 if (out.length >= n) break;
                 if (exclude.has(r.fullName) || taken.has(r.fullName)) continue;
                 taken.add(r.fullName);
-                out.push(tag ? { ...r, trending: true } : r);
+                out.push(tagSource ? { ...r, trending: true, source: tagSource } : r);
             }
             return out;
         };
         const attempt = () => {
             const taken = new Set();
-            const trendSlots = count >= 3 ? 1 : 0;
-            const picked = take(pool, count - trendSlots, taken);
-            picked.push(...take(trending, trendSlots, taken, true));
-            // Fill gaps: trending empty -> next popular; popular short -> trending.
+            const picked = take(pool, Math.min(2, count), taken);
+            if (count >= 3) picked.push(...take(redditTrending, 1, taken, 'reddit'));
+            if (count >= 4) picked.push(...take(trending, 1, taken, 'github'));
+            // Fill missing slots from other pools, tags kept honest.
+            if (picked.length < count) picked.push(...take(trending, count - picked.length, taken, 'github'));
+            if (picked.length < count) picked.push(...take(redditTrending, count - picked.length, taken, 'reddit'));
             if (picked.length < count) picked.push(...take(pool, count - picked.length, taken));
-            if (picked.length < count) picked.push(...take(trending, count - picked.length, taken, true));
             return picked;
         };
         const picked = attempt();
@@ -366,7 +367,7 @@ export class AgentSkillsService {
         const lines = ["🤖 *Today's Best Agent Skills*", ''];
         for (let i = 0; i < repos.length; i++) {
             const repo = repos[i];
-            lines.push(`${i + 1}. *${prettyName(repo.name)}* — ${agentsFor(repo)}${repo.trending ? ` · 🔥 Trending${repo.source === 'reddit' ? ' · Reddit' : ''}` : ''}`);
+            lines.push(`${i + 1}. *${prettyName(repo.name)}* — ${agentsFor(repo)}${repo.trending ? ` · 🔥 Trending · ${repo.source === 'reddit' ? 'Reddit' : 'GitHub'}` : ''}`);
             lines.push(await this.explain(repo));
             lines.push(`⭐ ${formatStars(repo.stars)} stars | github.com/${repo.fullName}`);
             lines.push('');
@@ -375,7 +376,7 @@ export class AgentSkillsService {
         return lines.join('\n').trim();
     }
 
-    /** Post text for a group (dedup-aware) or DM (today's top 3). */
+    /** Post text for a group (dedup-aware) or DM (today's top 4). */
     async postForGroup(groupManager, groupId) {
         const exclude = groupId
             ? await groupManager.getPostedSkillRepos(groupId)
