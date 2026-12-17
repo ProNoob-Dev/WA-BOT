@@ -27,6 +27,7 @@ import ChannelStickerPoller from './src/services/ChannelStickerPoller.js';
 import { startNewsScheduler } from './src/utils/newsScheduler.js';
 import { startEpicScheduler } from './src/utils/epicScheduler.js';
 import { startExportScheduler } from './src/utils/exportScheduler.js';
+import { startSkillsScheduler } from './src/utils/skillsScheduler.js';
 import { startGithubScheduler } from './src/utils/githubScheduler.js';
 import { startAwesomeScheduler } from './src/utils/awesomeScheduler.js';
 import MovieController from './src/controllers/MovieController.js';
@@ -515,6 +516,12 @@ class WhatsAppCourseBot {
                 config,
             });
 
+            this.skillsScheduler = startSkillsScheduler({
+                getSock: () => this.whatsappService.getSock(),
+                groupManager: this.groupManager,
+                config,
+            });
+
             this.githubScheduler = startGithubScheduler({
                 getSock: () => this.whatsappService.getSock(),
                 botState,
@@ -733,6 +740,9 @@ class WhatsAppCourseBot {
         }
         if (this.epicScheduler) {
             this.epicScheduler.stop();
+        }
+        if (this.skillsScheduler) {
+            this.skillsScheduler.stop();
         }
         if (this.githubScheduler) {
             this.githubScheduler.stop();

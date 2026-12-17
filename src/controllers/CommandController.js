@@ -34,6 +34,7 @@ import {
 } from './handlers/epicHandlers.js';
 import { handleNoSticker } from './handlers/noStickerHandlers.js';
 import { handleExport, handleExportOn, handleExportOff } from './handlers/exportHandlers.js';
+import { handleSkills, handleSkillsOn, handleSkillsOff } from './handlers/skillsHandlers.js';
 import {
     handleActivate,
     handleDeactivate,
@@ -633,6 +634,9 @@ export const COMMAND_HANDLERS = {
     export: ({ sock, chatId, senderJid, args, originalMsg }) => handleExport(sock, chatId, senderJid, args, { originalMsg }),
     exporton: ({ sock, chatId, senderJid, ctx }) => handleExportOn(sock, chatId, senderJid, ctx),
     exportoff: ({ sock, chatId, senderJid, ctx }) => handleExportOff(sock, chatId, senderJid, ctx),
+    skills: ({ sock, chatId, senderJid, args, ctx, originalMsg }) => handleSkills(sock, chatId, senderJid, args, { ...ctx, originalMsg }),
+    skillson: ({ sock, chatId, senderJid, ctx, originalMsg }) => handleSkillsOn(sock, chatId, senderJid, { ...ctx, originalMsg }),
+    skillsoff: ({ sock, chatId, senderJid, ctx, originalMsg }) => handleSkillsOff(sock, chatId, senderJid, { ...ctx, originalMsg }),
     nosticker: ({ sock, chatId, senderJid, args, ctx }) => handleNoSticker(sock, chatId, senderJid, args, ctx),
     courson: ({ sock, chatId, senderJid, ctx }) => handleCoursesOn(sock, chatId, senderJid, ctx),
     coursesoff: ({ sock, chatId, senderJid, ctx }) => handleCoursesOff(sock, chatId, senderJid, ctx),

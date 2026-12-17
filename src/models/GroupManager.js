@@ -1108,6 +1108,69 @@ class GroupManager {
             .toArray();
     }
 
+    // ─── Agent skills daily auto-post (independent of /activate) ───────────
+
+    async setSkillsEnabled(groupId, groupName, enabled, setBy) {
+        await this.groups.updateOne(
+            { group_id: groupId },
+            {
+                $set: {
+                    group_name: groupName,
+                    skills_enabled: enabled,
+                    skills_set_by: setBy,
+                    skills_set_at: new Date(),
+                },
+                $setOnInsert: { group_id: groupId, is_active: false },
+            },
+            { upsert: true }
+        );
+        logger.info(
+            `${enabled ? '🤖 Agent skills daily ON' : '🤖 Agent skills daily OFF'}: ${groupName} (${groupId}) by ${setBy}`
+        );
+    }
+
+    async getSkillsEnabledGroups() {
+        return this.groups
+            .find({ skills_enabled: true }, { projection: { _id: 0 } })
+            .toArray();
+    }
+
+    _postedSkills() {
+        if (!this._postedSkillsColl) {
+            this._postedSkillsColl = this.mongoDb.collection('posted_agent_skills');
+            this._postedSkillsColl.createIndex(
+                { repo: 1, group_id: 1 },
+                { unique: true, name: 'posted_agent_skills_per_group' }
+            ).catch(() => {});
+        }
+        return this._postedSkillsColl;
+    }
+
+    async getPostedSkillRepos(groupId) {
+        const rows = await this._postedSkills()
+            .find({ group_id: groupId }, { projection: { repo: 1 } })
+            .toArray();
+        return new Set(rows.map((r) => r.repo));
+    }
+
+    async markSkillsPosted(repos, groupId) {
+        if (!repos.length) return;
+        const ops = repos.map((repo) => ({
+            updateOne: {
+                filter: { repo: repo.fullName, group_id: groupId },
+                update: {
+                    $setOnInsert: {
+                        repo: repo.fullName,
+                        group_id: groupId,
+                        posted_at: new Date(),
+                    },
+                },
+                upsert: true,
+            },
+        }));
+        await this._postedSkills().bulkWrite(ops, { ordered: false });
+    }
+
     async setGithubTrendingEnabled(groupId, groupName, enabled, setBy) {
         await this.groups.updateOne(
             { group_id: groupId },
