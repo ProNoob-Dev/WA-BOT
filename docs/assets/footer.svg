@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="170" viewBox="0 0 1200 170" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-label="WA-BOT - made by Jaikishan, built on Baileys">
+  <defs><clipPath id="round"><rect width="1200" height="170" rx="24"/></clipPath></defs>
+  <g clip-path="url(#round)">
+    <rect width="1200" height="170" fill="#0b141a"/>
+    
+  <g opacity="0.22">
+    <path d="M0 120 C 75 102, 225 138, 300 120 C 375 102, 525 138, 600 120 C 675 102, 825 138, 900 120 C 975 102, 1125 138, 1200 120 C 1275 102, 1425 138, 1500 120 C 1575 102, 1725 138, 1800 120 C 1875 102, 2025 138, 2100 120 C 2175 102, 2325 138, 2400 120 L2400 400 L0 400 Z" fill="#25D366"/>
+    <animateTransform attributeName="transform" type="translate"
+      values="0 0;-1200 0" dur="11s" begin="-0s" repeatCount="indefinite"/>
+  </g>
+    
+  <g opacity="0.28">
+    <path d="M0 138 C 75 124, 225 152, 300 138 C 375 124, 525 152, 600 138 C 675 124, 825 152, 900 138 C 975 124, 1125 152, 1200 138 C 1275 124, 1425 152, 1500 138 C 1575 124, 1725 152, 1800 138 C 1875 124, 2025 152, 2100 138 C 2175 124, 2325 152, 2400 138 L2400 400 L0 400 Z" fill="#2dd4bf"/>
+    <animateTransform attributeName="transform" type="translate"
+      values="0 0;-1200 0" dur="8s" begin="-2s" repeatCount="indefinite"/>
+  </g>
+    <text x="600" y="62" font-size="26" font-weight="700" fill="#e9edef" text-anchor="middle">WA-BOT · Sassy Bot 🍁</text>
+    <text x="600" y="96" font-size="17" fill="#8696a0" text-anchor="middle">Made by Jaikishan · Built on Baileys · Runs a whole group</text>
+  </g>
+</svg>

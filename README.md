@@ -1,4 +1,12 @@
-# WA-BOT
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="WA-BOT - Sassy Bot, one WhatsApp bot that runs a whole group" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/assets/typing.svg" alt="Rotating commands: /skillson, /exporton, /sticker, /epicon, /roast, /tgmovie" width="78%">
+</p>
+
+<p align="center">
 
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![Baileys](https://img.shields.io/badge/baileys-7.2.3-25D366?logo=whatsapp&logoColor=white)](https://github.com/WhiskeySockets/Baileys)
@@ -6,13 +14,15 @@
 ![License: ISC](https://img.shields.io/badge/license-ISC-blue)
 [![Site](https://img.shields.io/badge/site-pronoob--dev.github.io%2FWA--BOT-25D366)](https://pronoob-dev.github.io/WA-BOT)
 
+</p>
+
 One WhatsApp bot that runs a whole group: movies with working download links, Instagram downloads, stickers (including audio stickers), tech news, GitHub trending, agent skills, export leads, Epic free games, resume roasts, trade alerts, and an LLM that answers DMs and writes the daily recap. Built on [Baileys](https://github.com/WhiskeySockets/Baileys) 7.2.3, Node.js 22, MongoDB. One live instance holds the WhatsApp session.
 
 ![WA-BOT in a chat — a hubcloud link is pasted, the bot replies with bypassed short links](docs/assets/chat-demo.svg)
 
 **Site:** [pronoob-dev.github.io/WA-BOT](https://pronoob-dev.github.io/WA-BOT) · **Deploy:** [Render](DEPLOY.md) · [Koyeb](DEPLOY_KOYEB.md) (free tier, never sleeps) · **Agent rules:** [AGENTS.md](AGENTS.md)
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## How it is built
 
@@ -51,6 +61,10 @@ On an error or a quota hit, the request falls through to the next provider; a de
 
 ## What it does
 
+<p align="center">
+  <img src="docs/assets/features.svg" alt="Features: stickers, agent skills, export, Epic games, resume roast, movies, moderation" width="100%">
+</p>
+
 | Area | What it does |
 |------|----------------|
 | **Courses** | Polls free courses and posts to activated groups (no duplicates per group) |
@@ -75,7 +89,7 @@ On an error or a quota hit, the request falls through to the next provider; a de
 
 Activation (`/activate`) mentions the bot owner with a tappable WhatsApp @mention (DM link). Asking "who is ur owner" (or similar) replies with owner info.
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Quick start
 
@@ -97,7 +111,7 @@ npm start
 
 **Checks (offline self-checks):** `npm test`
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Configuration
 
@@ -123,7 +137,7 @@ Copy [`.env.example`](.env.example) → `.env`. Important variables:
 
 Full list and comments: **`.env.example`**. Deploy notes: **[DEPLOY.md](DEPLOY.md)** (Render) / **[DEPLOY_KOYEB.md](DEPLOY_KOYEB.md)** (Koyeb — free tier, never sleeps) / **[QUICKSTART_RENDER.md](QUICKSTART_RENDER.md)**.
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Roles
 
@@ -135,7 +149,7 @@ Full list and comments: **`.env.example`**. Deploy notes: **[DEPLOY.md](DEPLOY.m
 
 Exact checks live in `src/commands/registry.js` + `src/commands/access.js`. In-chat: `/help`.
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Commands (summary)
 
@@ -161,7 +175,7 @@ Most toggles need `/activate` first. Three are independent and work without it: 
 ### Owner
 `/addpremium` · `/removepremium` · `/premium` · `/addmod` · `/removemod` · `/assist` · `/addchannel` · `/removechannel` · `/channels` · `/grouppost` · `/driveurl` · `/tglink` · `/tgstickeron` · `/tgstickeroff` · `/scalpon` · `/scalpoff` · `/cmdlog` · `/deploy`
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Typical group setup
 
@@ -170,7 +184,7 @@ Most toggles need `/activate` first. Three are independent and work without it: 
 3. Optionally toggle: `/movieon`, `/newson`, `/githubon`, `/instaon`, `/epicon`, `/summaryon`, `/autochat on`, `/tradelert on`, `/setwc on …`.
 4. Independent of `/activate`: `/exporton` (daily export products + Monday buyers), `/skillson` (agent skills Mon/Wed/Fri), `/nosticker on` (sticker control). Turning any of these on posts/confirms immediately.
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Project layout
 
@@ -195,7 +209,7 @@ WA-BOT/
 └── package.json
 ```
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Scripts
 
@@ -206,7 +220,7 @@ WA-BOT/
 | `npm run clear-auth` | Wipe WhatsApp auth in MongoDB |
 | `npm test` | Offline self-checks (`scripts/check-*.js`) |
 
----
+<p align="center"><img src="docs/assets/divider.svg" alt="" width="100%"></p>
 
 ## Notes
 
@@ -216,8 +230,12 @@ WA-BOT/
 - Scheduled posts dedupe per group, and the export/skills features fall back to bundled real-data snapshots when an upstream API rate-limits the host's shared IP — estimates are never passed off as real data.
 - Movie search shows an in-chat progress bar, then deletes the loader before sending results.
 - Agent coding conventions for this repo: **[AGENTS.md](AGENTS.md)** (Ponytail / lazy-senior rules).
-- Diagrams in this README are generated from `docs/assets/build-*.py` — edit the script, not the SVG.
+- Diagrams and motion graphics in this README are generated from `docs/assets/build-*.py` (`build-motion.py` for the animated banner, typing line, feature strip, dividers and footer) — edit the script, not the SVG.
 
 ## License
 
 ISC
+
+<p align="center">
+  <img src="docs/assets/footer.svg" alt="WA-BOT - Sassy Bot, made by Jaikishan, built on Baileys" width="100%">
+</p>
