@@ -4,13 +4,16 @@
  * cached per IST day. Stars/links always live-fetched, never invented.
  * Explanation: LLM English rewrite grounded strictly in the repo
  * description + README excerpt; falls back to the raw description.
- * If GitHub is unreachable, seed repos are fetched individually;
- * if that also fails we throw and the post is skipped (no fake numbers).
+ * If GitHub is unreachable, seed repos are fetched individually, then a
+ * bundled real snapshot (agentSkillsSnapshot.json, fetched 2026-12-17).
+ * A bad GITHUB_TOKEN (401) is dropped and the call retried unauthenticated:
+ * the Koyeb env token was invalid and broke every call on 17 Dec 2026.
  */
 
 import axios from 'axios';
 import AssistLlmRouter from './AssistLlmRouter.js';
 import { logger } from '../utils/logger.js';
+import snapshot from './agentSkillsSnapshot.json' with { type: 'json' };
 
 const SEARCH_URL = 'https://api.github.com/search/repositories';
 const API_HEADERS = {
@@ -93,11 +96,21 @@ export class AgentSkillsService {
         this._explainCache = new Map(); // fullName -> text (per process)
     }
 
+    /** GET GitHub; on 401 drop the (bad) token and retry unauthenticated. */
+    async _get(url, opts = {}) {
+        try {
+            return await this.http.get(url, { ...opts, headers: { ...API_HEADERS, ...opts.headers }, timeout: 15000 });
+        } catch (err) {
+            if (err.response?.status !== 401 || !API_HEADERS.Authorization) throw err;
+            logger.warn('Agent skills: GITHUB_TOKEN rejected (401), retrying without auth');
+            delete API_HEADERS.Authorization;
+            return this.http.get(url, { ...opts, headers: { ...API_HEADERS, ...opts.headers }, timeout: 15000 });
+        }
+    }
+
     async _search(query) {
-        const resp = await this.http.get(SEARCH_URL, {
+        const resp = await this._get(SEARCH_URL, {
             params: { q: query, sort: 'stars', order: 'desc', per_page: 30 },
-            headers: API_HEADERS,
-            timeout: 15000,
         });
         return (resp.data?.items || []).map(mapItem);
     }
@@ -106,9 +119,7 @@ export class AgentSkillsService {
         const pool = [];
         for (const fullName of SEED_REPOS) {
             try {
-                const resp = await this.http.get(`https://api.github.com/repos/${fullName}`, {
-                    headers: API_HEADERS, timeout: 15000,
-                });
+                const resp = await this._get(`https://api.github.com/repos/${fullName}`);
                 if (resp.data?.full_name) pool.push(mapItem(resp.data));
             } catch (err) {
                 logger.warn(`Agent skills seed ${fullName} failed: ${err.message}`);
@@ -134,9 +145,13 @@ export class AgentSkillsService {
         }
         let pool = [...byName.values()];
         if (pool.length < 3) pool = await this._seedPool();
-        if (!pool.length) throw new Error('GitHub unreachable for agent skills');
+        if (!pool.length) {
+            logger.warn(`Agent skills: GitHub unreachable, using bundled snapshot (${snapshot.fetchedAt})`);
+            pool = snapshot.pool;
+        }
 
-        const cutoff = Date.now() - 180 * 86400000;
+        // Snapshot entries were fresh at fetch time; don't age them out.
+        const cutoff = (pool === snapshot.pool ? Date.parse(snapshot.fetchedAt) : Date.now()) - 180 * 86400000;
         pool = pool
             .filter((r) => r.description && r.stars >= 100)
             .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= cutoff)
@@ -150,9 +165,8 @@ export class AgentSkillsService {
 
     async _readmeExcerpt(fullName) {
         try {
-            const resp = await this.http.get(`https://api.github.com/repos/${fullName}/readme`, {
-                headers: { ...API_HEADERS, Accept: 'application/vnd.github.raw+json' },
-                timeout: 15000,
+            const resp = await this._get(`https://api.github.com/repos/${fullName}/readme`, {
+                headers: { Accept: 'application/vnd.github.raw+json' },
             });
             return String(resp.data || '')
                 .replace(/<[^>]+>/g, ' ')

@@ -3,7 +3,8 @@
  * Run: node scripts/check-skills.js
  */
 import assert from 'node:assert';
-import { AgentSkillsService, formatStars, agentsFor } from '../src/services/AgentSkillsService.js';
+process.env.GITHUB_TOKEN = 'bad-token-for-check';
+const { AgentSkillsService, formatStars, agentsFor } = await import('../src/services/AgentSkillsService.js');
 
 const item = (full_name, stars, description, topics = []) => ({
     full_name,
@@ -99,12 +100,31 @@ const seedSvc = new AgentSkillsService({ llm: fakeLlm, http: seedHttp });
 const seedPool = await seedSvc.pool();
 assert.strictEqual(seedPool.length, 5, 'seed fallback pool');
 
-// GitHub fully down: throw, caller skips post (no fake numbers).
+// Bad token (401, the 17 Dec live failure): drop auth, retry, succeed.
+let authSeen = 0;
+const badTokenHttp = {
+    async get(url, opts) {
+        if (opts?.headers?.Authorization) {
+            authSeen += 1;
+            const e = new Error('Request failed with status code 401');
+            e.response = { status: 401 };
+            throw e;
+        }
+        return fakeHttp.get(url, opts);
+    },
+};
+const badTokenSvc = new AgentSkillsService({ llm: fakeLlm, http: badTokenHttp });
+assert.strictEqual((await badTokenSvc.pool()).length, 4, '401 -> unauthenticated retry works');
+assert.strictEqual(authSeen, 1, 'bad token dropped after first 401');
+
+// GitHub fully down: bundled real snapshot pool, no fake numbers invented.
 const downSvc = new AgentSkillsService({
     llm: fakeLlm,
     http: { async get() { throw new Error('network down'); } },
 });
-await assert.rejects(() => downSvc.pool(), /GitHub unreachable/);
+const snapPool = await downSvc.pool();
+assert.ok(snapPool.length >= 30, 'snapshot fallback pool');
+assert.ok(snapPool.every((r) => r.stars >= 100 && r.description), 'snapshot entries real + described');
 
 // Scheduler slots: Mon/Wed/Fri 10:00 IST only.
 const { msUntilSlot } = await import('../src/utils/exportScheduler.js');
