@@ -1,7 +1,8 @@
 /**
  * Agent skills auto-post (/skills, /skillson) — real GitHub data only.
- * Pool from GitHub Search API (topic:agent-skills / claude-skills),
- * cached per IST day. Stars/links always live-fetched, never invented.
+ * Mix per post: 2 most popular (stars) + 1 fresh trending (created
+ * <=90d, stars>50, ranked by stars/day, tagged 🔥 Trending).
+ * Pools from GitHub Search API, cached per IST day. Never invented.
  * Explanation: LLM English rewrite grounded strictly in the repo
  * description + README excerpt; falls back to the raw description.
  * If GitHub is unreachable, seed repos are fetched individually, then a
@@ -30,6 +31,7 @@ const QUERIES = [
     'topic:claude-skills stars:>100 fork:false archived:false',
     'topic:cursor-rules stars:>100 fork:false archived:false',
 ];
+const TRENDING_TOPICS = ['agent-skills', 'claude-skills'];
 
 // Known real repos, only used when search fails (stars still live-fetched).
 const SEED_REPOS = [
@@ -56,6 +58,11 @@ const SYSTEM = [
     'Use ONLY facts from the given description/README. Never invent features, numbers or claims.',
     'Plain text, no markdown, no headings, no bullet points.',
 ].join(' ');
+
+export function velocity(repo, base = Date.now()) {
+    const ageDays = Math.max(1, (base - Date.parse(repo.createdAt)) / 86400000);
+    return repo.stars / ageDays;
+}
 
 function istDateKey(now = new Date()) {
     return now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -84,6 +91,7 @@ function mapItem(item) {
         stars: item.stargazers_count || 0,
         topics: item.topics || [],
         pushedAt: item.pushed_at || '',
+        createdAt: item.created_at || '',
         url: item.html_url,
     };
 }
@@ -92,7 +100,7 @@ export class AgentSkillsService {
     constructor({ llm = null, http = axios } = {}) {
         this.llm = llm || new AssistLlmRouter();
         this.http = http;
-        this._poolCache = null; // { day, pool }
+        this._poolCache = null; // { day, pool, trending }
         this._explainCache = new Map(); // fullName -> text (per process)
     }
 
@@ -128,10 +136,10 @@ export class AgentSkillsService {
         return pool;
     }
 
-    /** Today's pool: deduped, described, recently pushed, stars desc. */
-    async pool() {
+    /** Today's pools: popular (stars desc) + trending (stars/day desc). */
+    async pools() {
         const day = istDateKey();
-        if (this._poolCache?.day === day) return this._poolCache.pool;
+        if (this._poolCache?.day === day) return this._poolCache;
 
         const byName = new Map();
         for (const query of QUERIES) {
@@ -145,22 +153,50 @@ export class AgentSkillsService {
         }
         let pool = [...byName.values()];
         if (pool.length < 3) pool = await this._seedPool();
-        if (!pool.length) {
+
+        // Fresh trending: created <=90d, stars>50, pushed <=45d, by velocity.
+        const since = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+        const trendByName = new Map();
+        for (const topic of TRENDING_TOPICS) {
+            const query = `topic:${topic} stars:>50 created:>=${since} fork:false archived:false`;
+            try {
+                for (const repo of await this._search(query)) {
+                    if (!trendByName.has(repo.fullName)) trendByName.set(repo.fullName, repo);
+                }
+            } catch (err) {
+                logger.warn(`Agent skills trending search failed (${topic}): ${err.message}`);
+            }
+        }
+        let trending = [...trendByName.values()];
+        let base = Date.now();
+        if (!pool.length && !trending.length) {
             logger.warn(`Agent skills: GitHub unreachable, using bundled snapshot (${snapshot.fetchedAt})`);
             pool = snapshot.pool;
+            trending = snapshot.trending || [];
+            base = Date.parse(snapshot.fetchedAt); // snapshot was fresh at fetch
         }
+        // Trending search failed but popular worked: derive from pool ages.
+        if (!trending.length) trending = pool;
 
-        // Snapshot entries were fresh at fetch time; don't age them out.
-        const cutoff = (pool === snapshot.pool ? Date.parse(snapshot.fetchedAt) : Date.now()) - 180 * 86400000;
         pool = pool
             .filter((r) => r.description && r.stars >= 100)
-            .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= cutoff)
+            .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= base - 180 * 86400000)
             .sort((a, b) => b.stars - a.stars)
             .slice(0, 60);
-        if (!pool.length) throw new Error('No agent skills repos passed filters');
+        trending = trending
+            .filter((r) => r.description && r.stars > 50 && r.createdAt)
+            .filter((r) => Date.parse(r.createdAt) >= base - 90 * 86400000)
+            .filter((r) => !r.pushedAt || Date.parse(r.pushedAt) >= base - 45 * 86400000)
+            .sort((a, b) => velocity(b, base) - velocity(a, base))
+            .slice(0, 30);
+        if (!pool.length && !trending.length) throw new Error('No agent skills repos passed filters');
 
-        this._poolCache = { day, pool };
-        return pool;
+        this._poolCache = { day, pool, trending };
+        return this._poolCache;
+    }
+
+    async pool() {
+        return (await this.pools()).pool;
     }
 
     async _readmeExcerpt(fullName) {
@@ -202,19 +238,41 @@ export class AgentSkillsService {
         return text;
     }
 
-    /** First `count` pool repos not in exclude (per-group dedup). */
+    /** Mix: 2 popular + 1 trending (tagged), dedup-aware, with fallbacks. */
     async pick(exclude = new Set(), count = 3) {
-        const pool = await this.pool();
-        const picked = pool.filter((r) => !exclude.has(r.fullName)).slice(0, count);
+        const { pool, trending } = await this.pools();
+        const take = (list, n, taken, tag = false) => {
+            const out = [];
+            for (const r of list) {
+                if (out.length >= n) break;
+                if (exclude.has(r.fullName) || taken.has(r.fullName)) continue;
+                taken.add(r.fullName);
+                out.push(tag ? { ...r, trending: true } : r);
+            }
+            return out;
+        };
+        const attempt = () => {
+            const taken = new Set();
+            const trendSlots = count >= 3 ? 1 : 0;
+            const picked = take(pool, count - trendSlots, taken);
+            picked.push(...take(trending, trendSlots, taken, true));
+            // Fill gaps: trending empty -> next popular; popular short -> trending.
+            if (picked.length < count) picked.push(...take(pool, count - picked.length, taken));
+            if (picked.length < count) picked.push(...take(trending, count - picked.length, taken, true));
+            return picked;
+        };
+        const picked = attempt();
+        if (picked.length) return picked;
         // Pool exhausted for this group: start over from the top.
-        return picked.length ? picked : pool.slice(0, count);
+        exclude = new Set();
+        return attempt();
     }
 
     async formatPost(repos) {
         const lines = ["🤖 *Today's Best Agent Skills*", ''];
         for (let i = 0; i < repos.length; i++) {
             const repo = repos[i];
-            lines.push(`${i + 1}. *${prettyName(repo.name)}* — ${agentsFor(repo)}`);
+            lines.push(`${i + 1}. *${prettyName(repo.name)}* — ${agentsFor(repo)}${repo.trending ? ' · 🔥 Trending' : ''}`);
             lines.push(await this.explain(repo));
             lines.push(`⭐ ${formatStars(repo.stars)} stars | github.com/${repo.fullName}`);
             lines.push('');

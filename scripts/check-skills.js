@@ -6,13 +6,15 @@ import assert from 'node:assert';
 process.env.GITHUB_TOKEN = 'bad-token-for-check';
 const { AgentSkillsService, formatStars, agentsFor } = await import('../src/services/AgentSkillsService.js');
 
-const item = (full_name, stars, description, topics = []) => ({
+const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
+const item = (full_name, stars, description, topics = [], createdDaysAgo = 400) => ({
     full_name,
     name: full_name.split('/')[1],
     description,
     stargazers_count: stars,
     topics,
     pushed_at: new Date().toISOString(),
+    created_at: daysAgo(createdDaysAgo),
     html_url: `https://github.com/${full_name}`,
 });
 
@@ -24,13 +26,20 @@ const ITEMS = [
     item('someone/tiny', 50, 'Too few stars, filtered out.', []),
     item('someone/nodesc', 9999, '', []),
 ];
+// Trending: fresh-fast wins on velocity (900/10d=90) over fresh-slow (2000/80d=25).
+const TRENDING_ITEMS = [
+    item('someone/fresh-slow', 2000, 'A slower fresh skill for Claude.', ['claude'], 80),
+    item('someone/fresh-fast', 900, 'A fast-rising fresh skill for Cursor agents.', ['cursor'], 10),
+    item('someone/fresh-tiny', 40, 'Too few stars for trending.', [], 5),
+];
 
 let searchCalls = 0;
 const fakeHttp = {
-    async get(url) {
+    async get(url, opts) {
         if (url.includes('/search/repositories')) {
             searchCalls += 1;
-            return { data: { items: ITEMS } };
+            const q = opts?.params?.q || '';
+            return { data: { items: q.includes('created:') ? TRENDING_ITEMS : ITEMS } };
         }
         if (url.includes('/readme')) {
             return { data: '# Readme\nSome real readme text about the skill and how to use it.' };
@@ -56,7 +65,7 @@ const pool = await svc.pool();
 assert.strictEqual(pool.length, 4, 'filters: stars>=100 and description required');
 assert.strictEqual(pool[0].fullName, 'DietrichGebert/ponytail', 'sorted by stars desc');
 await svc.pool();
-assert.strictEqual(searchCalls, 3, 'pool cached per IST day (3 queries once)');
+assert.strictEqual(searchCalls, 5, 'pools cached per IST day (3 popular + 2 trending queries once)');
 
 assert.strictEqual(formatStars(215228), '215k');
 assert.strictEqual(formatStars(1500), '1.5k');
@@ -66,10 +75,32 @@ assert.ok(agentsFor(pool[0]).includes('Cursor'), 'cursor from topics');
 assert.strictEqual(agentsFor(pool.find((r) => r.fullName === 'anthropics/skills')),
     'AI agents', 'unknown agents fallback');
 
-// Dedup: exclude already-posted, pick next ones.
-const picked = await svc.pick(new Set(['DietrichGebert/ponytail', 'anthropics/skills']));
+// Mix pick: 2 popular + 1 trending (velocity winner, tagged).
+const mix = await svc.pick();
+assert.deepStrictEqual(mix.map((r) => r.fullName),
+    ['DietrichGebert/ponytail', 'anthropics/skills', 'someone/fresh-fast'], 'mix 2 popular + 1 trending');
+assert.ok(mix[2].trending, 'trending pick tagged');
+assert.ok(!mix[0].trending && !mix[1].trending, 'popular picks untagged');
+
+// Dedup: exclude posted popular + trending, pick next ones.
+const picked = await svc.pick(new Set(['DietrichGebert/ponytail', 'anthropics/skills', 'someone/fresh-fast']));
 assert.deepStrictEqual(picked.map((r) => r.fullName),
-    ['Leonxlnx/taste-skill', 'someone/gemini-skill'], 'dedup pick skips posted');
+    ['Leonxlnx/taste-skill', 'someone/gemini-skill', 'someone/fresh-slow'], 'dedup mix skips posted');
+
+// Trending empty: fall back to 3rd popular, no tag.
+const noTrendHttp = {
+    async get(url, opts) {
+        if (url.includes('/search/repositories') && (opts?.params?.q || '').includes('created:')) {
+            return { data: { items: [] } };
+        }
+        return fakeHttp.get(url, opts);
+    },
+};
+const noTrendSvc = new AgentSkillsService({ llm: fakeLlm, http: noTrendHttp });
+const noTrendPick = await noTrendSvc.pick();
+assert.deepStrictEqual(noTrendPick.map((r) => r.fullName),
+    ['DietrichGebert/ponytail', 'anthropics/skills', 'Leonxlnx/taste-skill'], 'no trending -> 3 popular');
+assert.ok(noTrendPick.every((r) => !r.trending), 'fallback picks untagged');
 
 const { text } = await svc.postForGroup(null, null);
 assert.ok(text.includes("Today's Best Agent Skills"), 'english header');
@@ -77,6 +108,7 @@ assert.ok(text.includes('*Ponytail* — Claude, Cursor'), 'name + agents line');
 assert.ok(text.includes('write less, better code'), 'well-explained description');
 assert.ok(text.includes('⭐ 215k stars | github.com/DietrichGebert/ponytail'), 'stars + link');
 assert.ok(text.includes('/skillsoff'), 'footer');
+assert.ok(text.includes('🔥 Trending'), 'trending tag visible in post');
 console.log('--- sample post ---\n' + text + '\n-------------------');
 
 // LLM down: fall back to raw repo description, never invent.
@@ -125,6 +157,9 @@ const downSvc = new AgentSkillsService({
 const snapPool = await downSvc.pool();
 assert.ok(snapPool.length >= 30, 'snapshot fallback pool');
 assert.ok(snapPool.every((r) => r.stars >= 100 && r.description), 'snapshot entries real + described');
+const snapMix = await downSvc.pick();
+assert.strictEqual(snapMix.length, 3, 'snapshot mix has 3');
+assert.ok(snapMix[2].trending, 'snapshot fallback still mixes trending');
 
 // Scheduler slots: Mon/Wed/Fri 10:00 IST only.
 const { msUntilSlot } = await import('../src/utils/exportScheduler.js');
