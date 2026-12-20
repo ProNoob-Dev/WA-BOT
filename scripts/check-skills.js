@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert';
 process.env.GITHUB_TOKEN = 'bad-token-for-check';
-const { AgentSkillsService, formatStars, agentsFor, extractGithubRepos, parseRedditPosts } = await import('../src/services/AgentSkillsService.js');
+const { AgentSkillsService, formatStars, agentsFor, extractGithubRepos, parseRedditPosts, parseHnStories } = await import('../src/services/AgentSkillsService.js');
 
 const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
 const item = (full_name, stars, description, topics = [], createdDaysAgo = 400) => ({
@@ -36,8 +36,8 @@ const TRENDING_ITEMS = [
 let searchCalls = 0;
 const fakeHttp = {
     async get(url, opts) {
-        if (url.includes('reddit.com')) {
-            assert.ok(!opts?.headers?.Authorization, 'github token never sent to reddit');
+        if (url.includes('reddit.com') || url.includes('hn.algolia.com')) {
+            assert.ok(!opts?.headers?.Authorization, 'github token never sent to reddit/hn');
             const e = new Error('Request failed with status code 403');
             e.response = { status: 403 };
             throw e;
@@ -81,12 +81,12 @@ assert.ok(agentsFor(pool[0]).includes('Cursor'), 'cursor from topics');
 assert.strictEqual(agentsFor(pool.find((r) => r.fullName === 'anthropics/skills')),
     'AI agents', 'unknown agents fallback');
 
-// Mix pick total 4, Reddit blocked: 2 popular + 2 GitHub trending
-// (Reddit slot fills from GitHub velocity pool, velocity order).
+// Mix pick total 4, Reddit + HN both blocked: 2 popular + 2 GitHub
+// trending (community slot fills from GitHub velocity pool).
 const mix = await svc.pick();
 assert.deepStrictEqual(mix.map((r) => r.fullName),
     ['DietrichGebert/ponytail', 'anthropics/skills', 'someone/fresh-fast', 'someone/fresh-slow'],
-    'mix total 4, reddit down fills from github trending');
+    'mix total 4, reddit+hn down fills from github trending');
 assert.ok(mix[2].trending && mix[3].trending, 'trending picks tagged');
 assert.strictEqual(mix[2].source, 'github');
 assert.ok(!mix[0].trending && !mix[1].trending, 'popular picks untagged');
@@ -132,7 +132,7 @@ assert.ok(fallbackText.includes('laziest senior dev'), 'fallback to repo descrip
 // Search down: seed repos fetched individually, stars still real.
 const seedHttp = {
     async get(url) {
-        if (url.includes('reddit.com')) throw new Error('blocked');
+        if (url.includes('reddit.com') || url.includes('hn.algolia.com')) throw new Error('blocked');
         if (url.includes('/search/repositories')) throw new Error('rate limited');
         if (url.includes('/readme')) return { data: 'readme' };
         const full = url.split('/repos/')[1];
@@ -171,7 +171,7 @@ assert.ok(snapPool.every((r) => r.stars >= 100 && r.description), 'snapshot entr
 const snapMix = await downSvc.pick();
 assert.strictEqual(snapMix.length, 4, 'snapshot mix has 4');
 assert.ok(snapMix[2].trending && snapMix[3].trending, 'snapshot fallback still mixes trending');
-assert.strictEqual(snapMix[2].source, 'github', 'snapshot reddit slot fills from github');
+assert.strictEqual(snapMix[2].source, 'github', 'snapshot community slot fills from github');
 
 // Reddit trending: extract, parse/rank, enrich, tag, fallback.
 assert.deepStrictEqual(
@@ -221,8 +221,54 @@ assert.ok(redditText.includes('🔥 Trending · Reddit'), 'reddit trending tag i
 assert.ok(redditText.includes('🔥 Trending · GitHub'), 'github trending tag in post');
 assert.ok(redditExplainBlock.includes('Reddit post title: Top skill share'), 'explain grounded in reddit title');
 
-// Reddit blocked (default fakeHttp 403): slot filled from GitHub.
-assert.strictEqual(mix[2].source, 'github', 'reddit down -> github fills slot');
+// Reddit + HN both blocked (default fakeHttp 403): slot from GitHub.
+assert.strictEqual(mix[2].source, 'github', 'reddit+hn down -> github fills slot');
+
+// Hacker News fallback: parse/rank, Reddit blocked -> HN slot + tag.
+const hnHits = [
+    { objectID: '1', title: 'Low story', story_text: 'github.com/low/skill', url: '', points: 5, created_at_i: 2000 },
+    { objectID: '2', title: 'Show HN: Hot Skill', story_text: '', url: 'https://github.com/hnstar/hot-skill', points: 340, created_at_i: 1000 },
+    { objectID: '2', title: 'Show HN: Hot Skill', story_text: '', url: 'https://github.com/hnstar/hot-skill', points: 340, created_at_i: 1000 },
+    { objectID: '3', title: 'No link story', story_text: 'just talk', url: 'https://example.com', points: 999, created_at_i: 3000 },
+];
+assert.deepStrictEqual(parseHnStories(hnHits).map((x) => x.repos[0]),
+    ['hnstar/hot-skill', 'low/skill'], 'hn stories ranked by points, dup/linkless dropped');
+const hnHttp = {
+    async get(url, opts) {
+        if (url.includes('reddit.com')) throw new Error('blocked 403');
+        if (url.includes('hn.algolia.com')) {
+            assert.ok(!opts?.headers?.Authorization, 'github token never sent to hn');
+            assert.strictEqual(opts.params.tags, 'story');
+            return { data: { hits: hnHits } };
+        }
+        if (url.includes('/repos/hnstar/hot-skill/readme')) return { data: 'real readme text' };
+        if (url.includes('/repos/hnstar/hot-skill')) {
+            return { data: item('hnstar/hot-skill', 69, 'A hot skill shared on Hacker News for Claude.', ['claude'], 20) };
+        }
+        if (url.includes('/repos/low/skill')) {
+            return { data: item('low/skill', 5, 'Too few stars.', ['claude'], 20) };
+        }
+        return fakeHttp.get(url, opts);
+    },
+};
+let hnExplainBlock = '';
+const hnLlm = { async completeChat({ userBlock }) {
+    hnExplainBlock += userBlock + '\n';
+    return { text: 'A hot skill for Claude users.\nIt helps with daily work.\nBest for Claude Code users.' };
+} };
+const hnSvc = new AgentSkillsService({ llm: hnLlm, http: hnHttp });
+const hnMix = await hnSvc.pick();
+assert.deepStrictEqual(hnMix.map((r) => r.fullName),
+    ['DietrichGebert/ponytail', 'anthropics/skills', 'hnstar/hot-skill', 'someone/fresh-fast'],
+    'mix total 4: 2 popular + 1 hacker news + 1 github trending');
+assert.strictEqual(hnMix[2].source, 'hackernews');
+const hnText = await hnSvc.formatPost(hnMix);
+assert.ok(hnText.includes('🔥 Trending · Hacker News'), 'hacker news trending tag in post');
+assert.ok(hnExplainBlock.includes('Hacker News post title: Show HN: Hot Skill'), 'explain grounded in hn title');
+// Dedup still holds with HN slot: posted HN pick is skipped.
+const hnDedup = await hnSvc.pick(new Set(['hnstar/hot-skill']));
+assert.ok(!hnDedup.some((r) => r.fullName === 'hnstar/hot-skill'), 'dedup skips posted hn pick');
+assert.strictEqual(hnDedup.length, 4, 'dedup mix still total 4');
 
 // Scheduler slots: Mon/Wed/Fri 10:17 IST only (real SLOTS from scheduler).
 const { msUntilSlot } = await import('../src/utils/exportScheduler.js');
