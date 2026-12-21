@@ -1,7 +1,8 @@
 /**
  * /export — export business intel on command (anyone, any chat).
  *   /export            today's top products
- *   /export buyers     this week's buyers for those products
+ *   /export buyers     this week's buyers (watchlist products first)
+ *   /export watchlist  Jaikishan's full product watchlist with HS codes
  *   /export <product>  deep dive on one product
  */
 
@@ -60,16 +61,20 @@ export async function handleExport(sock, chatId, senderJid, args, { originalMsg 
         await sock.sendMessage(chatId, {
             text: arg.toLowerCase() === 'buyers'
                 ? '👥 Finding this week\'s buyers...'
-                : arg
-                    ? `📦 Checking export details for *${arg}*...`
-                    : '🌍 Checking today\'s export products...',
+                : arg.toLowerCase() === 'watchlist'
+                    ? '👁 Watchlist nikaal raha hoon...'
+                    : arg
+                        ? `📦 Checking export details for *${arg}*...`
+                        : '🌍 Checking today\'s export products...',
         }, { quoted: originalMsg });
 
         const text = arg.toLowerCase() === 'buyers'
             ? await exportService.weeklyBuyers()
-            : arg
-                ? await exportService.productDeepDive(arg)
-                : await exportService.dailyProducts();
+            : arg.toLowerCase() === 'watchlist'
+                ? exportService.watchlistMessage()
+                : arg
+                    ? await exportService.productDeepDive(arg)
+                    : await exportService.dailyProducts();
 
         await sock.sendMessage(chatId, { text }, { quoted: originalMsg });
     } catch (error) {

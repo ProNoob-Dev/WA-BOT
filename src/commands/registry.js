@@ -269,7 +269,7 @@ export const COMMAND_REGISTRY = [
         key: 'export',
         scope: 'any',
         role: 'anyone',
-        help: 'Export business — `/export` products, `/export buyers`, `/export <product>`',
+        help: 'Export business — `/export` products + watchlist, `/export buyers`, `/export watchlist`, `/export <product>`',
     },
     {
         names: ['/exporton'],

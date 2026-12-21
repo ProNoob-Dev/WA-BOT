@@ -3,7 +3,7 @@
  * Run: node scripts/check-export.js
  */
 import assert from 'node:assert';
-import { ExportService } from '../src/services/ExportService.js';
+import { ExportService, WATCHLIST, watchlistPicks } from '../src/services/ExportService.js';
 
 let llmCalls = 0;
 const fakeLlm = {
@@ -38,11 +38,27 @@ const svc = new ExportService({ llm: fakeLlm, http: fakeHttp });
 const daily1 = await svc.dailyProducts();
 assert.ok(daily1.includes('EXPORT DAILY'), 'daily header');
 assert.ok(daily1.includes('UN Comtrade'), 'daily cites real source');
+assert.ok(daily1.includes('YOUR WATCHLIST'), 'daily carries watchlist section');
+assert.ok(/HS \d{6}/.test(daily1), 'watchlist lines carry HS codes');
+assert.ok(daily1.includes('exportersindia.com/buyers/'), 'watchlist lines link buy leads');
 const daily2 = await svc.dailyProducts();
 assert.strictEqual(daily1, daily2, 'daily cached same day');
 assert.strictEqual(llmCalls, 1, 'one LLM call for two daily requests');
 
+// Watchlist: full list, rotation covers everything, buyers use it first.
+const watch = svc.watchlistMessage();
+assert.ok(watch.includes('EXPORT WATCHLIST'), 'watchlist header');
+for (const hs of ['630260', '42022220', '48237010', '63023100', '63071010', '610910']) {
+    assert.ok(watch.includes(hs), `watchlist has HS ${hs}`);
+}
+assert.strictEqual(WATCHLIST.length, 22, 'all note products in watchlist');
+const seen = new Set();
+for (let d = 0; d < 10; d += 1) watchlistPicks(5, d).forEach(([n]) => seen.add(n));
+assert.strictEqual(seen.size, WATCHLIST.length, 'daily rotation covers whole watchlist');
+assert.notDeepStrictEqual(watchlistPicks(5, 1), watchlistPicks(5, 2), 'rotation moves daily');
+
 const buyers = await svc.weeklyBuyers();
+assert.ok(WATCHLIST.some(([name]) => buyers.includes(name)), 'buyers prioritise watchlist');
 assert.ok(buyers.includes('EXPORT BUYERS'), 'buyers header');
 assert.ok(buyers.includes('Finger Turmeric — Noida'), 'real lead parsed');
 assert.ok(buyers.includes('exportersindia.com/buyers/'), 'lead page linked');

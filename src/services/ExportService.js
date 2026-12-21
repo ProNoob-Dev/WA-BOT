@@ -35,14 +35,72 @@ const CHAPTERS = {
     '94': 'Furniture, lamps', '95': 'Toys, games', '96': 'Misc manufactured (pens, brushes)',
 };
 
-// ExportersIndia buy-lead pages that exist, rotated 3 per week.
-const BUYER_PRODUCTS = [
-    ['Turmeric', 'turmeric'], ['Basmati Rice', 'basmati-rice'],
-    ['Red Chilli', 'red-chilli'], ['Cotton T-Shirts', 'cotton-t-shirts'],
-    ['Black Pepper', 'black-pepper'], ['Almonds', 'almonds'],
-    ['Betel Nuts', 'betel-nuts'], ['Ayurvedic & Herbal', 'ayurvedic-herbal'],
-    ['Agriculture Products', 'agriculture'], ['Broken Cashew Nuts', 'broken-cashew-nuts'],
+
+// Jaikishan's own export watchlist (his notes, 21 Dec 2026). HS codes
+// as written in the notes; slug = ExportersIndia buy-lead page verified
+// live 21 Dec 2026 (null = no page, link the buyers home instead).
+export const WATCHLIST = [
+    ['Cotton Kitchen Towel', '630260', 'kitchen-towels'],
+    ['Cotton Aprons', '630291', 'cotton-aprons'],
+    ['Oven Mitts & Gloves', '630291', 'oven-mitts'],
+    ['Pot Holders', '630291', 'pot-holders'],
+    ['Kitchen Linen Sets (towel+apron+mitts+pot holder)', '630260', 'kitchen-linen'],
+    ['Cotton Terry Towels — bath/hand/face/hotel/beach', '630260', 'terry-towels',
+        'Solapur supplier; China & Pakistan are competitors'],
+    ['Cotton Hand/Shopping Bags', '42022220', 'cotton-bags'],
+    ['Jute Hand/Shopping Bags', '42022230 / 42029200', 'jute-bags'],
+    ['Sugar Bagasse Plates & Paper Pulp Moulded Trays', '48237010', 'paper-plates'],
+    ['HPL Decorative Laminates', '48239019', null],
+    ['Institutional White Hotel Bedsheets & Pillowcases', '63023100', 'bed-sheets'],
+    ['Hospitality Linen Packs (bath+hand towel+barmop+200TC bedsheet)', '63023100', 'towels'],
+    ['Cotton Bar Mops & Industrial Shop Wipers', '63071010', 'shop-towels'],
+    ['Non-Woven Disposable Salon & Spa Towels', '63071030', 'spa-towels'],
+    ['Institutional Polar Fleece / Relief Blankets', '', 'fleece-blankets'],
+    ['Drawstring Cotton Produce & Laundry Bags', '', 'drawstring-bags'],
+    ['Perforated Microfiber Cloth Roll', '63071090', 'cleaning-cloth'],
+    ['100% Cotton Microfiber Cleaning Roll', '63071010', 'cleaning-cloth'],
+    ['Ribbon Cotton Bar Mops', '63071010', 'shop-towels'],
+    ['Industrial Cotton Shop Towels', '63071010', 'shop-towels'],
+    ['200TC White Bedsheet', '63023100', 'bed-sheets'],
+    ["Men's/Boys Knitted Cotton Shirts", '610910 / 61051010', 'cotton-shirts'],
 ];
+
+// Real chapter totals, UN Comtrade India exports fetched 21 Dec 2026
+// (2025 vs 2024). Chapter-level demand context for watchlist items.
+const CHAPTER_DEMAND = {
+    '42': 'HS 42 bags: India exported $2.7B in 2025, +6.0% vs 2024 (UN Comtrade)',
+    '48': 'HS 48 paper/paperboard: India exported $2.6B in 2025, +1.2% vs 2024 (UN Comtrade)',
+    '61': 'HS 61 knitted garments: India exported $7.9B in 2025, +6.6% vs 2024 (UN Comtrade)',
+    '63': 'HS 63 home textiles: India exported $6.1B in 2025, +2.7% vs 2024 (UN Comtrade)',
+};
+
+function watchlistLink(slug) {
+    return slug ? `https://www.exportersindia.com/buyers/${slug}.htm`
+        : 'https://www.exportersindia.com/buyers.htm';
+}
+
+/** Rotating slice of the watchlist so daily posts stay readable. */
+export function watchlistPicks(count, dayNumber) {
+    const start = ((dayNumber * count) % WATCHLIST.length + WATCHLIST.length) % WATCHLIST.length;
+    return Array.from({ length: count }, (_, i) => WATCHLIST[(start + i) % WATCHLIST.length]);
+}
+
+function watchlistLines(items) {
+    const seenChapters = new Set();
+    return items.map(([name, hs, slug, note]) => {
+        const chapter = hs.slice(0, 2);
+        const demand = CHAPTER_DEMAND[chapter];
+        // Chapter demand once per message, not repeated per product.
+        const showDemand = demand && !seenChapters.has(chapter);
+        if (demand) seenChapters.add(chapter);
+        return `• *${name}*${hs ? ` (HS ${hs})` : ''}` +
+            (note ? `\n  ${note}` : '') +
+            (showDemand ? `\n  ${demand}`
+                : demand ? ''
+                    : '\n  Demand: estimate only — buyers link par real leads dekho') +
+            `\n  🔗 ${watchlistLink(slug)}`;
+    }).join('\n');
+}
 
 function istDateKey(now = new Date()) {
     return now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -178,8 +236,12 @@ export class ExportService {
         const source = snap
             ? `📊 Source: UN Comtrade India export data ${snap.year}. Prices/margins are estimates.`
             : 'ℹ️ Prices/margins are estimates.';
-        const msg = `${BAR}\n🌍 *EXPORT DAILY — ${today}*\n${BAR}\n\n${body}\n\n${source}\n` +
-            '`/export buyers` for real buy leads, `/export <product>` for details.';
+        const dayNumber = Math.floor(Date.parse(istDateKey()) / 86400e3);
+        const watch = '👁 *YOUR WATCHLIST — aaj ke 5*\n' +
+            watchlistLines(watchlistPicks(5, dayNumber));
+        const msg = `${BAR}\n🌍 *EXPORT DAILY — ${today}*\n${BAR}\n\n${body}\n\n${watch}\n\n${source}\n` +
+            '`/export buyers` for real buy leads, `/export watchlist` for full list, ' +
+            '`/export <product>` for details.';
         // Estimates-only fallback is not cached for the day, so a later
         // /export can still pick up real data once the limit clears.
         // ponytail: repeat fallback calls re-run the LLM; add a short
@@ -192,7 +254,12 @@ export class ExportService {
         const key = `buyers-${istDateKey(istWeekStart())}`;
         if (this._cache.has(key)) return this._cache.get(key);
         const weekNum = Math.floor(istWeekStart().getTime() / (7 * 86400e3));
-        const picks = [0, 1, 2].map((i) => BUYER_PRODUCTS[(weekNum * 3 + i) % BUYER_PRODUCTS.length]);
+        // Watchlist products first (rotating 3/week); slug-less entries
+        // (HPL) are skipped for leads.
+        const picks = watchlistPicks(6, weekNum)
+            .filter(([, , slug]) => slug)
+            .slice(0, 3)
+            .map(([name, , slug]) => [name, slug]);
         const sections = [];
         for (const [name, slug] of picks) {
             try {
@@ -227,6 +294,14 @@ export class ExportService {
             'Verify every buyer before sending money or goods. Never pay an advance to an unknown "buyer".';
         this._cache.set(key, msg);
         return msg;
+    }
+
+    watchlistMessage() {
+        return `${BAR}\n👁 *EXPORT WATCHLIST* (${WATCHLIST.length} products)\n${BAR}\n\n` +
+            watchlistLines(WATCHLIST) +
+            '\n\nRoz subah 9 baje wale post mein inme se 5 rotate honge, ' +
+            'Monday buyers bhi inhi products ke pehle aayenge.\n' +
+            '`/export <product>` kisi ek ki detail ke liye.';
     }
 
     async productDeepDive(product) {
