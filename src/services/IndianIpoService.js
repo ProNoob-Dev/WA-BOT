@@ -1,6 +1,8 @@
 /**
  * Indian IPO Data Service
- * Scrapes current/upcoming IPO data from ipowatch.in (WordPress REST API + page scraping).
+ * Reads current/upcoming IPO data from ipowatch.in. The site moved off
+ * WordPress (wp-json now 404s); its Next.js list page embeds the IPO
+ * objects as JSON, which is what we parse.
  * Provides: GMP, subscription status, lot size, price band, dates, financials, peers.
  * Computes: investment required, expected listing, profit/lot, IPO score.
  */
@@ -8,7 +10,7 @@
 import { logger } from '../utils/logger.js';
 
 const IPO_WATCH_BASE = 'https://ipowatch.in';
-const WP_API = `${IPO_WATCH_BASE}/wp-json/wp/v2/posts`;
+const IPO_LIST_URL = `${IPO_WATCH_BASE}/upcoming-ipo-list/`;
 const DEFAULT_HEADERS = {
     'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -180,112 +182,64 @@ function parseLotSize(details) {
     return null;
 }
 
+
+/**
+ * Parse IPO objects embedded in the ipowatch Next.js list page.
+ * Objects look like {"id":2273,"slug":"carlsberg-india-ipo-details",...,
+ * "listPrice":null} inside escaped RSC payloads, repeated per section.
+ */
+export function parseIpoWatchList(html) {
+    const unescaped = String(html || '').replace(/\\"/g, '"');
+    const bySlug = new Map();
+    for (const m of unescaped.matchAll(/\{"id":\d+,"slug":"[^"]+",[\s\S]*?"listPrice":(?:null|[\d.]+)\}/g)) {
+        try {
+            const ipo = JSON.parse(m[0]);
+            if (ipo.slug && ipo.name && !bySlug.has(ipo.slug)) bySlug.set(ipo.slug, ipo);
+        } catch { /* skip malformed chunk */ }
+    }
+    return [...bySlug.values()];
+}
+
 class IndianIpoService {
     constructor() {
         this._cache = new Map();
         this._cacheTtlMs = 30 * 60 * 1000; // 30 min
     }
 
-    async _fetchWpPosts(perPage = 15, search = '') {
-        const cacheKey = `wp:${search}:${perPage}`;
-        const cached = this._cache.get(cacheKey);
+    /** Fetch + parse the ipowatch list page (all statuses, deduped). */
+    async _fetchIpoList() {
+        const cached = this._cache.get('ipowatch:list');
         if (cached && Date.now() - cached.ts < this._cacheTtlMs) return cached.data;
-
-        const url = new URL(WP_API);
-        url.searchParams.set('per_page', String(perPage));
-        url.searchParams.set('_fields', 'title,link,content');
-        if (search) url.searchParams.set('search', search);
-
         try {
-            const resp = await fetch(url.toString(), { headers: DEFAULT_HEADERS });
+            const resp = await fetch(IPO_LIST_URL, {
+                headers: DEFAULT_HEADERS,
+                signal: AbortSignal.timeout(20_000),
+            });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const data = await resp.json();
-            const posts = data.map((p) => ({
-                title: cleanHtml(p.title?.rendered || ''),
-                link: p.link || '',
-                contentHtml: p.content?.rendered || '',
-            }));
-            this._cache.set(cacheKey, { data: posts, ts: Date.now() });
-            return posts;
+            const list = parseIpoWatchList(await resp.text());
+            if (!list.length) throw new Error('no IPO objects in list page');
+            this._cache.set('ipowatch:list', { data: list, ts: Date.now() });
+            return list;
         } catch (err) {
-            logger.warn(`IPO WP API failed: ${err.message}`);
-            return [];
-        }
-    }
-
-    async _scrapeIpoPage(url) {
-        const cacheKey = `page:${url}`;
-        const cached = this._cache.get(cacheKey);
-        if (cached && Date.now() - cached.ts < this._cacheTtlMs) return cached.data;
-
-        try {
-            const resp = await fetch(url, { headers: DEFAULT_HEADERS });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const html = await resp.text();
-
-            const result = {
-                gmpHistory: [],
-                details: {},
-                financials: null,
-                peers: null,
-                dates: {},
-            };
-
-            // Extract all tables
-            const gmpHistory = extractGmpHistory(html);
-            if (gmpHistory.length) result.gmpHistory = gmpHistory;
-
-            // Key-value tables (details, dates)
-            const tables = [...html.matchAll(/<table[^>]*>([\s\S]*?)<\/table>/gi)];
-            for (const t of tables) {
-                const data = extractTableData(t[0]);
-                if (data['IPO Price Band'] || data['IPO Open Date']) {
-                    Object.assign(result.details, data);
-                }
-                if (data['Basis of Allotment'] || data['IPO Listing Date']) {
-                    Object.assign(result.dates, data);
-                }
-            }
-
-            // Structured tables (peers, financials)
-            result.peers = extractPeersTable(html);
-            result.financials = extractFinancialsTable(html);
-
-            this._cache.set(cacheKey, { data: result, ts: Date.now() });
-            return result;
-        } catch (err) {
-            logger.warn(`IPO page scrape failed for ${url}: ${err.message}`);
-            return { gmpHistory: [], details: {}, financials: null, peers: null, dates: {} };
+            logger.warn(`IPO list fetch failed: ${err.message}`);
+            return cached?.data || [];
         }
     }
 
     async getLiveGmpList() {
-        const posts = await this._fetchWpPosts(15, 'grey market premium');
-        const gmpIpos = [];
-
-        for (const post of posts) {
-            if (!post.title.includes('GMP')) continue;
-            const slug = post.title
-                .replace(/Grey Market Premium.*$/i, '')
-                .replace(/,?\s*Today.*$/i, '')
-                .replace(/IPO\s*/i, '')
-                .replace(/,\s*$/, '')
-                .trim();
-            if (!slug) continue;
-
-            const gmpEntries = extractGmpHistory(post.contentHtml);
-            const latest = gmpEntries[0] || {};
-            gmpIpos.push({
-                name: slug,
-                gmp: latest.gmp || '₹–',
-                trend: latest.trend || '',
-                gain: latest.gain || '',
-                date: latest.date || '',
-                link: post.link,
-                gmpHistory: gmpEntries,
-            });
-        }
-        return gmpIpos;
+        const list = await this._fetchIpoList();
+        return list
+            .filter((i) => i.type === 'Mainboard' && i.issueStatus !== 'Closed')
+            .sort((a, b) => (b.gmp || 0) - (a.gmp || 0))
+            .map((i) => ({
+                name: i.name,
+                gmp: `₹${i.gmp ?? '–'}`,
+                trend: '',
+                gain: i.premiumPct != null ? `${i.premiumPct}%` : '',
+                date: '',
+                link: `${IPO_WATCH_BASE}/${i.slug}/`,
+                gmpHistory: [],
+            }));
     }
 
     /**
@@ -349,161 +303,31 @@ class IndianIpoService {
     }
 
     async getCurrentIpos() {
-        const posts = await this._fetchWpPosts(25, 'ipo');
-        const gmpPosts = await this._fetchWpPosts(15, 'grey market premium');
-        const allPosts = [...posts, ...gmpPosts];
-        const ipos = new Map();
-
-        // Build GMP lookup from GMP posts
-        const gmpLookup = new Map();
-        for (const post of gmpPosts) {
-            if (!post.title.includes('GMP')) continue;
-            const slug = post.title
-                .replace(/Grey Market Premium.*$/i, '')
-                .replace(/,?\s*Today.*$/i, '')
-                .replace(/IPO\s*/i, '')
-                .replace(/,\s*$/, '')
-                .trim();
-            if (!slug) continue;
-            const gmpEntries = extractGmpHistory(post.contentHtml);
-            const latest = gmpEntries[0] || {};
-            gmpLookup.set(slug.toLowerCase(), {
-                gmp: latest.gmp || '₹–',
-                trend: latest.trend || '',
-                gain: latest.gain || '',
-                date: latest.date || '',
-                gmpHistory: gmpEntries,
-            });
-        }
-
-        for (const post of allPosts) {
-            const title = post.title;
-            let name = title
-                .replace(/\s*(IPO\s*)?(GMP|Subscription|Listing|Review|Allotment|Grey Market|Recommendation|Date).*$/i, '')
-                .replace(/,\s*$/, '')
-                .trim();
-            if (!name || name.length < 3) continue;
-
-            if (!ipos.has(name)) {
-                // Try to match GMP data
-                const gmpKey = name.toLowerCase();
-                const gmpData = gmpLookup.get(gmpKey) ||
-                    [...gmpLookup.entries()].find(([k]) => k.includes(gmpKey) || gmpKey.includes(k))?.[1] || null;
-
-                ipos.set(name, {
-                    name,
-                    hasGmp: Boolean(gmpData),
-                    hasSubscription: false,
-                    hasListing: false,
-                    link: post.link,
-                    gmp: gmpData?.gmp || null,
-                    gmpPct: gmpData?.gain || null,
-                    gmpHistory: gmpData?.gmpHistory || null,
-                    subscriptionUrl: '',
-                    detailsUrl: '',
-                });
-            }
-
-            const ipo = ipos.get(name);
-            // Check ALL posts for SME indicators
-            const content = post.contentHtml || '';
-            if (/NSE\s*SME|BSE\s*SME/i.test(content)) {
-                ipo.isSme = true;
-            }
-
-            if (/gmp|grey market/i.test(title)) {
-                ipo.hasGmp = true;
-                ipo.link = post.link;
-                // Extract GMP from this post's content
-                const gmpEntries = extractGmpHistory(post.contentHtml);
-                if (gmpEntries.length) {
-                    ipo.gmp = gmpEntries[0].gmp || '₹–';
-                    ipo.gmpPct = gmpEntries[0].gain || '';
-                    ipo.gmpHistory = gmpEntries;
-                }
-            } else if (/subscription/i.test(title)) {
-                ipo.hasSubscription = true;
-                ipo.subscriptionUrl = post.link;
-                const subData = extractSubscriptionData(post.contentHtml);
-                if (subData) ipo.subscriptionData = subData;
-            } else if (/listing/i.test(title)) {
-                ipo.hasListing = true;
-                ipo.detailsUrl = post.link;
-            } else {
-                ipo.detailsUrl = ipo.detailsUrl || post.link;
-            }
-        }
-
-        let result = Array.from(ipos.values()).filter((ipo) => !ipo.isSme);
-
-        // Dedup: if one IPO name is a substring of another, keep the longer one
-        result.sort((a, b) => b.name.length - a.name.length);
-        const deduped = [];
-        const seen = new Set();
-        for (const ipo of result) {
-            const lower = ipo.name.toLowerCase();
-            // Check if this name is a substring of any already-accepted name
-            let isDupe = false;
-            for (const s of seen) {
-                if (s.includes(lower) || lower.includes(s)) {
-                    isDupe = true;
-                    break;
-                }
-            }
-            if (!isDupe) {
-                deduped.push(ipo);
-                seen.add(lower);
-            }
-        }
-
-        // Fetch chittorgarh analyst ratings
+        const list = await this._fetchIpoList();
+        const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+        // Open + upcoming, plus closed-but-not-yet-listed (listing-day alert).
+        const current = list.filter((i) =>
+            i.type === 'Mainboard' &&
+            (i.issueStatus === 'Open' || i.issueStatus === 'Upcoming' ||
+                String(i.listingDate || '').slice(0, 10) >= today));
         const cgRatings = await this._fetchChittorgarhDashboard();
-
-        // Enrich: fetch missing GMP + subscription data for each IPO
-        for (const ipo of deduped) {
-            // Attach chittorgarh analyst rating
-            const cgRating = this._matchChittorgarhRating(ipo.name, cgRatings);
-            if (cgRating) {
-                ipo.analystRating = cgRating;
-            }
-            // Fetch GMP + issue size if missing
-            if (!ipo.gmp || !ipo.issueSize) {
-                try {
-                    const gmpPosts = await this._fetchWpPosts(5, `${ipo.name} gmp`);
-                    const gmpPost = gmpPosts.find((p) => /gmp|grey market/i.test(p.title));
-                    if (gmpPost) {
-                        const entries = extractGmpHistory(gmpPost.contentHtml);
-                        if (entries.length) {
-                            ipo.gmp = ipo.gmp || entries[0].gmp || '₹–';
-                            ipo.gmpPct = ipo.gmpPct || entries[0].gain || '';
-                            ipo.gmpHistory = entries;
-                        }
-                        // Extract issue size from GMP post table content
-                        if (!ipo.issueSize) {
-                            const html = gmpPost.contentHtml || '';
-                            const sizeMatch = html.match(/Issue\s+Size[^<]*<\/t[dh]>\s*<t[dh][^>]*>([^<]+)/i);
-                            if (sizeMatch) {
-                                ipo.issueSize = sizeMatch[1].trim();
-                            }
-                        }
-                    }
-                } catch {}
-            }
-
-            // Fetch subscription if missing
-            if (!ipo.subscriptionData) {
-                try {
-                    const subPosts = await this._fetchWpPosts(5, `${ipo.name} subscription`);
-                    const subPost = subPosts.find((p) => /subscription/i.test(p.title));
-                    if (subPost) {
-                        const subData = extractSubscriptionData(subPost.contentHtml);
-                        if (subData) ipo.subscriptionData = subData;
-                    }
-                } catch {}
-            }
-        }
-
-        return deduped;
+        return current.map((i) => ({
+            name: i.name,
+            hasGmp: i.gmp != null,
+            hasSubscription: (i.subscription || 0) > 0,
+            hasListing: false,
+            link: `${IPO_WATCH_BASE}/${i.slug}/`,
+            gmp: i.gmp != null ? `₹${i.gmp}` : null,
+            gmpPct: i.premiumPct != null ? `${i.premiumPct}%` : null,
+            gmpHistory: null,
+            issueSize: i.issueSize ? `₹${i.issueSize}` : '',
+            subscriptionData: (i.subscription || 0) > 0
+                ? { categories: ['Total'], days: 1, data: { Total: [i.subscription] } }
+                : null,
+            analystRating: this._matchChittorgarhRating(i.name, cgRatings),
+            subscriptionUrl: '',
+            detailsUrl: `${IPO_WATCH_BASE}/${i.slug}/`,
+        }));
     }
 
     /**
@@ -511,78 +335,46 @@ class IndianIpoService {
      * Returns a rich object with all fields needed for the card.
      */
     async getIpoByName(name) {
-        const posts = await this._fetchWpPosts(30, name);
-        if (!posts.length) return null;
+        const list = await this._fetchIpoList();
+        const lower = String(name || '').toLowerCase().trim();
+        if (!lower) return null;
+        const ipo = list.find((i) => i.name.toLowerCase() === lower) ||
+            list.find((i) => i.name.toLowerCase().includes(lower) || lower.includes(i.name.toLowerCase())) ||
+            list.find((i) => lower.split(' ').some((w) => w.length > 3 && i.name.toLowerCase().includes(w)));
+        if (!ipo) return null;
 
-        const lowerName = name.toLowerCase();
-        const matchingPosts = posts.filter((p) => {
-            const title = p.title.toLowerCase();
-            return title.includes(lowerName) || lowerName.split(' ').some((w) => w.length > 3 && title.includes(w));
-        });
-
-        if (!matchingPosts.length) return null;
-
-        // Collect URLs
-        let gmpUrl = '', subUrl = '', detailUrl = '';
-        for (const post of matchingPosts) {
-            const t = post.title;
-            if (/gmp|grey market/i.test(t)) gmpUrl = post.link;
-            else if (/subscription/i.test(t)) subUrl = post.link;
-            else detailUrl = detailUrl || post.link;
-        }
-
-        // Scrape the GMP/details page
-        const pageUrl = gmpUrl || detailUrl || subUrl || matchingPosts[0]?.link;
-        const pageData = pageUrl ? await this._scrapeIpoPage(pageUrl) : {};
-
-        // Get subscription data from the subscription post
-        let subscription = null;
-        const subPost = matchingPosts.find((p) => /subscription/i.test(p.title));
-        if (subPost) {
-            subscription = extractSubscriptionData(subPost.contentHtml);
-        }
-
-        // Parse price band for lot size computation
-        const priceBand = pageData.details['IPO Price Band'] || '';
-        const priceRange = parsePriceRange(priceBand);
-        const upperBand = priceRange?.high || parsePrice(priceBand);
-
-        // Parse lot size from details (some IPOs include it)
-        const lotText = pageData.details['Lot Size'] || pageData.details['Market Lot'] || '';
-        let lotSize = parseInt(String(lotText).replace(/[^\d]/g, ''), 10);
-        if (!lotSize || lotSize < 1) {
-            // Estimate lot size from common Indian IPO lot values
-            // Most SME IPOs: ₹1-2L investment, Mainboard: ₹12-15L
-            // We'll set a default and let the controller compute
-            lotSize = null;
-        }
-
-        const displayName = matchingPosts[0]?.title?.replace(/IPO.*$/i, '').trim() || name;
-
+        const priceRange = parsePriceRange(ipo.priceBand);
+        const lotSize = parseInt(String(ipo.lotSize || '').replace(/[^\d]/g, ''), 10) || null;
+        const cgRatings = await this._fetchChittorgarhDashboard();
         return {
-            name: displayName,
-            priceBand: priceRange ? `₹${priceRange.low} - ₹${priceRange.high}` : priceBand,
+            name: ipo.name,
+            priceBand: ipo.priceBand || '',
             priceLow: priceRange?.low || null,
-            priceHigh: priceRange?.high || upperBand,
+            priceHigh: ipo.issuePrice || priceRange?.high || null,
             lotSize,
-            faceValue: pageData.details['Face Value'] || '₹10',
-            issueSize: pageData.details['Issue Size'] || '',
-            freshIssue: pageData.details['Fresh Issue'] || '',
-            ofp: pageData.details['Offer for Sale'] || '',
-            issueType: pageData.details['Issue Type'] || '',
-            listing: pageData.details['IPO Listing'] || '',
-            openDate: pageData.dates['IPO Open Date'] || pageData.details['IPO Open Date'] || '',
-            closeDate: pageData.dates['IPO Close Date'] || pageData.details['IPO Close Date'] || '',
-            allotmentDate: pageData.dates['Basis of Allotment'] || '',
-            refundDate: pageData.dates['Refunds'] || '',
-            dematDate: pageData.dates['Credit to Demat Account'] || '',
-            listingDate: pageData.dates['IPO Listing Date'] || pageData.dates['Listing Date'] || '',
-            gmpHistory: pageData.gmpHistory || [],
-            latestGmp: pageData.gmpHistory?.[0] || null,
-            subscription,
-            financials: pageData.financials,
-            peers: pageData.peers,
-            urls: { gmp: gmpUrl, subscription: subUrl, details: detailUrl },
+            faceValue: '',
+            issueSize: ipo.issueSize ? `₹${ipo.issueSize}` : '',
+            freshIssue: '',
+            ofp: '',
+            issueType: ipo.type || '',
+            listing: '',
+            openDate: ipo.openDate || '',
+            closeDate: ipo.closeDate || '',
+            allotmentDate: String(ipo.allotmentDate || '').slice(0, 10),
+            refundDate: '',
+            dematDate: '',
+            listingDate: String(ipo.listingDate || '').slice(0, 10),
+            gmpHistory: [],
+            latestGmp: ipo.gmp != null
+                ? { gmp: `₹${ipo.gmp}`, gain: ipo.premiumPct != null ? `${ipo.premiumPct}%` : '', date: '', trend: '' }
+                : null,
+            subscription: (ipo.subscription || 0) > 0
+                ? { categories: ['Total'], days: 1, data: { Total: [ipo.subscription] } }
+                : null,
+            financials: null,
+            peers: null,
+            analystRating: this._matchChittorgarhRating(ipo.name, cgRatings),
+            urls: { gmp: '', subscription: '', details: `${IPO_WATCH_BASE}/${ipo.slug}/` },
         };
     }
 

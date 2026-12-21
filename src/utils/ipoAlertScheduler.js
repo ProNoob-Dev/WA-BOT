@@ -274,27 +274,29 @@ class IpoAlertScheduler {
                 const scoreData = this.ipoService.computeIpoScore(fullIpo);
 
                 // CLOSE DAY ALERT
-                if (closeDate && closeDate === today) {
-                    if (await this._alreadyPosted(ipo.name, 'close_day')) continue;
-
+                if (closeDate === today && !(await this._alreadyPosted(ipo.name, 'close_day'))) {
                     const day1 = await this._getDay1Snapshot(ipo.name);
                     const card = this._buildCloseDayCard(fullIpo, scoreData, day1);
-
-                    await this._postToTradeGroups(sock, card);
-                    await this._markPosted(ipo.name, 'close_day');
-                    logger.info(`🔔 IPO close day alert posted: ${ipo.name}`);
+                    const sent = await this._postToTradeGroups(sock, card);
+                    if (sent > 0) {
+                        await this._markPosted(ipo.name, 'close_day');
+                        logger.info(`🔔 IPO close day alert posted: ${ipo.name} to ${sent} group(s)`);
+                    } else {
+                        logger.warn(`IPO close day alert for ${ipo.name} reached 0 groups (enable with /tradelert on in a group)`);
+                    }
                 }
 
                 // LISTING DAY ALERT
-                if (listingDate && listingDate === today) {
-                    if (await this._alreadyPosted(ipo.name, 'listing_day')) continue;
-
+                if (listingDate === today && !(await this._alreadyPosted(ipo.name, 'listing_day'))) {
                     const day1 = await this._getDay1Snapshot(ipo.name);
                     const card = this._buildListingDayCard(fullIpo, scoreData, day1);
-
-                    await this._postToTradeGroups(sock, card);
-                    await this._markPosted(ipo.name, 'listing_day');
-                    logger.info(`📈 IPO listing day alert posted: ${ipo.name}`);
+                    const sent = await this._postToTradeGroups(sock, card);
+                    if (sent > 0) {
+                        await this._markPosted(ipo.name, 'listing_day');
+                        logger.info(`📈 IPO listing day alert posted: ${ipo.name} to ${sent} group(s)`);
+                    } else {
+                        logger.warn(`IPO listing day alert for ${ipo.name} reached 0 groups (enable with /tradelert on in a group)`);
+                    }
                 }
             }
         } catch (err) {
@@ -308,8 +310,7 @@ class IpoAlertScheduler {
     async _postToTradeGroups(sock, text) {
         try {
             const groups = await this.groupManager.getTradeAlertGroups();
-            // Send to all groups in parallel so they arrive at the same time
-            await Promise.all(
+            const results = await Promise.all(
                 groups.map(async (g) => {
                     const chatId = g.group_id || g.groupId || g;
                     try {
@@ -319,13 +320,17 @@ class IpoAlertScheduler {
                             text: payload.text,
                             mentions: payload.mentions,
                         });
+                        return true;
                     } catch (err) {
                         logger.warn(`IPO alert post failed for ${chatId}: ${err.message}`);
+                        return false;
                     }
                 })
             );
+            return results.filter(Boolean).length;
         } catch (err) {
             logger.warn(`IPO alert postToTradeGroups failed: ${err.message}`);
+            return 0;
         }
     }
 }
@@ -346,30 +351,46 @@ export function startIpoAlertScheduler({ config, groupManager, mongoDb, getSock 
 
     let closeTimer = null;
     let listingTimer = null;
+    let catchUpTimer = null;
 
-    function scheduleNext() {
-        // Schedule close-day check
-        const closeMs = msUntilTimeInTimezone(closeTime, timezone);
+    const parseTime = (t, fallback) => {
+        const m = String(t || '').match(/^(\d{1,2}):(\d{2})$/);
+        return m ? { hour: Number(m[1]), minute: Number(m[2]) } : fallback;
+    };
+    const close = parseTime(closeTime, { hour: 8, minute: 30 });
+    const listing = parseTime(listingTime, { hour: 9, minute: 45 });
+
+    function scheduleClose() {
         closeTimer = setTimeout(async () => {
             await scheduler.tick();
-            scheduleNext(); // reschedule for tomorrow
-        }, closeMs);
-
-        // Schedule listing-day check (30 min after close check)
-        const listingMs = msUntilTimeInTimezone(listingTime, timezone);
+            scheduleClose();
+        }, msUntilTimeInTimezone(close.hour, close.minute, timezone));
+    }
+    function scheduleListing() {
         listingTimer = setTimeout(async () => {
             await scheduler.tick();
-        }, listingMs);
+            scheduleListing();
+        }, msUntilTimeInTimezone(listing.hour, listing.minute, timezone));
+    }
+    scheduleClose();
+    scheduleListing();
 
-        logger.info(`📊 IPO alerts scheduled: close=${closeTime} IST, listing=${listingTime} IST`);
+    // Restart after today's slot (deploy/crash) must not skip today's
+    // close-day alert: run one catch-up tick shortly after start.
+    // Mongo dedup keeps it from repeating an alert already posted.
+    const istNow = new Date(Date.now() + 5.5 * 3600e3);
+    const nowMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+    if (nowMin >= close.hour * 60 + close.minute) {
+        catchUpTimer = setTimeout(() => scheduler.tick(), 60_000);
     }
 
-    scheduleNext();
+    logger.info(`📊 IPO alerts scheduled: close=${closeTime} IST, listing=${listingTime} IST`);
 
     return {
         stop() {
             if (closeTimer) clearTimeout(closeTimer);
             if (listingTimer) clearTimeout(listingTimer);
+            if (catchUpTimer) clearTimeout(catchUpTimer);
             logger.info('📊 IPO alert scheduler stopped');
         },
         tick: () => scheduler.tick(),
