@@ -29,6 +29,7 @@ export function extractViewOnceMedia(quoted) {
 
     let cur = quoted;
     let sawWrapper = false;
+    let deviceSent = false;
 
     for (let i = 0; i < 8 && cur; i++) {
         if (cur.ephemeralMessage?.message) {
@@ -56,6 +57,7 @@ export function extractViewOnceMedia(quoted) {
         }
         // Own view-once sent from the phone syncs to the bot wrapped like this.
         if (cur.deviceSentMessage?.message) {
+            deviceSent = true;
             cur = cur.deviceSentMessage.message;
             continue;
         }
@@ -71,7 +73,7 @@ export function extractViewOnceMedia(quoted) {
     const audio = cur.audioMessage;
     const flagOf = (m) => m && (m.viewOnce === true || m.viewOnce === 1 || m.viewOnce === '1');
     const flagged = flagOf(image) || flagOf(video) || flagOf(audio);
-    const strictViewOnce = sawWrapper || flagged;
+    const strictViewOnce = Boolean(sawWrapper || flagged);
     const downloadable = (m) =>
         Boolean(m && (m.mediaKey || m.directPath || m.url || m.mediaKeyTimestamp));
 
@@ -94,6 +96,7 @@ export function extractViewOnceMedia(quoted) {
             media: image,
             caption: String(image.caption || ''),
             viewOnce: strictViewOnce,
+            deviceSent,
         };
     }
     if (video) {
@@ -103,6 +106,7 @@ export function extractViewOnceMedia(quoted) {
             media: video,
             caption: String(video.caption || ''),
             viewOnce: strictViewOnce,
+            deviceSent,
         };
     }
     if (audio) {
@@ -112,6 +116,7 @@ export function extractViewOnceMedia(quoted) {
             media: audio,
             caption: '',
             viewOnce: strictViewOnce,
+            deviceSent,
         };
     }
 
@@ -201,29 +206,44 @@ const captureInFlight = new Set();
  * while the original message (correct key/participant) is in hand, and
  * persist the buffer keyed by message id.
  */
-export async function captureViewOnce(sock, msg) {
+export async function captureViewOnce(sock, msg, deps = {}) {
     const extracted = extractViewOnceMedia(msg?.message);
-    if (!extracted.ok || !extracted.viewOnce) return;
+    if (!extracted.ok) return;
     const { remoteJid, id, fromMe } = msg.key || {};
     if (!remoteJid || !id || captureInFlight.has(id)) return;
+    // Own view-once synced from the phone may arrive as deviceSentMessage
+    // with the viewOnce flag/wrapper stripped (live 23 Dec 04:02 IST: no
+    // "ViewOnce seen" log at all, hydrate cache=miss store=miss). Capture
+    // metadata for own media so /vv can still download it; only strict
+    // view-once gets its buffer persisted.
+    if (!extracted.viewOnce && !extracted.deviceSent) return;
     captureInFlight.add(id);
+    const save = deps.save || saveViewOnceMedia;
     const fields = ['url', 'directPath', 'mediaKey'].filter((f) => extracted.media?.[f]).join('+') || 'none';
-    logger.info(`ViewOnce seen id=${id} kind=${extracted.kind} fromMe=${Boolean(fromMe)} fields=${fields}`);
+    logger.info(
+        `ViewOnce seen id=${id} kind=${extracted.kind} fromMe=${Boolean(fromMe)} viewOnce=${extracted.viewOnce} deviceSent=${Boolean(extracted.deviceSent)} fields=${fields}`
+    );
     try {
+        if (!extracted.viewOnce) {
+            await save(remoteJid, id, extracted);
+            logger.info(`ViewOnce metadata captured id=${id} (own media, flag stripped)`);
+            return;
+        }
         let media = extracted;
         if (!hasDownloadUrl(media.media) && sock?.updateMediaMessage) {
             const updated = await sock.updateMediaMessage(msg);
             const fromReupload = updated?.message ? extractViewOnceMedia(updated.message) : null;
             if (fromReupload?.ok && hasDownloadUrl(fromReupload.media)) media = fromReupload;
         }
-        const buf = await streamToBuffer(await downloadContentFromMessage(media.media, media.kind));
+        const download = deps.download || (async (m, k) => streamToBuffer(await downloadContentFromMessage(m, k)));
+        const buf = await download(media.media, media.kind);
         if (!buf.length) throw new Error('empty media buffer');
         // Mongo doc cap: keep base64 under ~15MB; bigger media keeps metadata only.
-        await saveViewOnceMedia(remoteJid, id, media, buf.length <= 11 * 1024 * 1024 ? buf : null);
+        await save(remoteJid, id, media, buf.length <= 11 * 1024 * 1024 ? buf : null);
         logger.info(`ViewOnce captured id=${id} bytes=${buf.length}`);
     } catch (err) {
         logger.warn(`ViewOnce capture failed id=${id}: ${err.message}`);
-        await saveViewOnceMedia(remoteJid, id, extracted).catch(() => {});
+        await save(remoteJid, id, extracted).catch(() => {});
     } finally {
         captureInFlight.delete(id);
     }
@@ -291,7 +311,7 @@ export async function handleViewOnce(sock, chatId, senderJid, originalMsg) {
         await safeSendMessage(
             sock,
             chatId,
-            { text: `❌ Failed to reveal view-once: ${err.message}\n_Reply to it before opening; bot must have seen the original message._` },
+            { text: `❌ Failed to reveal view-once: ${err.message}\n_Reply to it before opening. Note: view-once you sent yourself may not sync to the bot (linked device) at all — it works on view-once sent by others._` },
             originalMsg
         );
     }

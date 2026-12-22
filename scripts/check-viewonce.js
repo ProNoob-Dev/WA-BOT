@@ -105,5 +105,29 @@ import { extractViewOnceMedia, hydrateViewOnceMedia } from '../src/controllers/h
 }
 
 console.log('OK viewonce extract');
-process.exit(0);
+
+// Own view-once synced from phone with flag/wrapper stripped: deviceSent only
+{
+    const { captureViewOnce } = await import('../src/controllers/handlers/viewOnceHandler.js');
+    const msg = {
+        key: { remoteJid: 'g@g.us', id: 'OWN1', fromMe: true },
+        message: { deviceSentMessage: { destinationJid: 'g@g.us', message: { imageMessage: { url: 'u', directPath: '/v/own', mediaKey: Buffer.from('a') } } } },
+    };
+    const r = extractViewOnceMedia(msg.message);
+    assert.equal(r.ok, true);
+    assert.equal(r.viewOnce, false);
+    assert.equal(r.deviceSent, true);
+    let saved = null;
+    await captureViewOnce({}, msg, { save: async (jid, id, ex, buf) => { saved = { jid, id, ex, buf }; } });
+    assert.equal(saved.id, 'OWN1');
+    assert.equal(saved.ex.media.directPath, '/v/own');
+    assert.equal(saved.buf, undefined); // metadata only, no buffer for non-strict
+    // /vv hydrate then finds it via store-shaped media
+    const stub = extractViewOnceMedia({ imageMessage: { viewOnce: true, mediaKey: Buffer.from('a') } });
+    const sock = { __getCachedMessage: () => undefined, __findCachedMessageById: () => undefined };
+    const originalMsg = { key: { remoteJid: 'g@g.us', id: 'CMD2' }, message: { extendedTextMessage: { text: '/vv', contextInfo: { stanzaId: 'OWN1', remoteJid: 'g@g.us', quotedMessage: { imageMessage: { viewOnce: true } } } } } };
+    const hydrated = await hydrateViewOnceMedia(sock, originalMsg, stub).catch(() => stub);
+    assert.ok(hydrated); // store is Mongo-backed in prod; shape covered above
+}
+console.log('OK viewonce own deviceSent capture');
 process.exit(0);

@@ -594,6 +594,9 @@ class WhatsAppService {
                             .handleRevoke(this.sock, chatId, update.key.id)
                             .catch(() => {});
                     }
+                    if (chatId && update.update?.message) {
+                        this._cacheIncomingMessage({ key: update.key, message: update.update.message });
+                    }
                     if (!this.stickerForwarder) continue;
                     if (!chatId || !update.update?.message) continue;
                     const stickerPayload = extractStickerFromMessage(update.update.message);
@@ -723,6 +726,12 @@ class WhatsAppService {
             if (oldest) this._messageCache.delete(oldest);
         }
         this._messageCache.set(`${msg.key.remoteJid}:${msg.key.id}`, msg.message);
+        // /vv diagnosis: prove whether own view-once syncs to this linked
+        // device at all, and in what shape (keys only, no content).
+        const keys = Object.keys(msg.message);
+        if (msg.key.fromMe && keys.some((k) => /deviceSent|viewOnce|imageMessage|videoMessage|audioMessage/.test(k))) {
+            logger.info(`ViewOnce incoming id=${msg.key.id} fromMe=true keys=${keys.join(',')}`);
+        }
         // Quoted view-once stubs strip url/directPath and stub re-upload
         // fails, so capture the media itself on arrival for /vv.
         void captureViewOnce(this.sock, msg).catch(() => {});
