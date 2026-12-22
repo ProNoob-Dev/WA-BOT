@@ -262,7 +262,7 @@ export const COMMAND_REGISTRY = [
         key: 'epicfree',
         scope: 'any',
         role: 'anyone',
-        help: 'Show this week\'s free Epic games — `/epicfree`',
+        help: 'Show the current free Epic games — `/epicfree`',
     },
     {
         names: ['/export'],

@@ -20,6 +20,7 @@ import { formatEpicGameCaption, formatEpicDateIST, EPIC_NONE_FREE_TEXT } from '.
 import EpicGamesController from '../src/controllers/EpicGamesController.js';
 import EpicGamesDatabase from '../src/models/EpicGamesDatabase.js';
 import { handleEpicOn, handleEpicOff, handleEpicFree } from '../src/controllers/handlers/epicHandlers.js';
+import { msUntilNextEpicCheck } from '../src/utils/epicScheduler.js';
 import { config } from '../src/config/config.js';
 
 let passed = 0;
@@ -249,7 +250,23 @@ const fixtureFeed = {
     },
 };
 
-const stubFetch = async () => ({ ok: true, json: async () => fixtureFeed });
+// Controller/handler tests parse against the real clock, so shift the
+// fixture's offer windows to "now" (parse tests above pin NOW explicitly).
+const stubFetch = async () => {
+    const feed = structuredClone(fixtureFeed);
+    const shiftMs = Date.now() - NOW.getTime();
+    for (const el of feed.data.Catalog.searchStore.elements) {
+        for (const key of ['promotionalOffers', 'upcomingPromotionalOffers']) {
+            for (const group of el.promotions[key] || []) {
+                for (const offer of group.promotionalOffers || []) {
+                    offer.startDate = new Date(new Date(offer.startDate).getTime() + shiftMs).toISOString();
+                    offer.endDate = new Date(new Date(offer.endDate).getTime() + shiftMs).toISOString();
+                }
+            }
+        }
+    }
+    return { ok: true, json: async () => feed };
+};
 const GROUP = '120363000000000000@g.us';
 const DM = '918830285258@s.whatsapp.net';
 const SENDER = '917887499710@s.whatsapp.net';
@@ -260,7 +277,8 @@ await test('live feed: at least one free game with sane fields', async () => {
     assert.ok(current.length >= 1, `expected >=1 free game, got ${current.length}`);
     for (const game of current) {
         assert.ok(typeof game.title === 'string' && game.title.length > 0, 'title');
-        assert.match(game.originalPrice || '', /^\$\d/, 'originalPrice like $17.99');
+        // Feed sometimes reports "0" for a free game; caption omits it.
+        assert.match(game.originalPrice || '0', /^(\$\d|0$)/, 'originalPrice like $17.99 or feed 0');
         assert.ok(!Number.isNaN(new Date(game.endDate).getTime()), 'endDate parses');
         assert.ok(new Date(game.endDate).getTime() > Date.now(), 'endDate is in the future');
         assert.ok(game.posterUrl?.startsWith('https://'), 'posterUrl is https');
@@ -427,6 +445,7 @@ await test('handler: /epicon confirms, enables, and posts the current game immed
     assert.equal(gm.groups.get(GROUP).epic_enabled, true);
     assert.equal(sock.sent.length, 2, `expected confirmation + game post, got ${sock.sent.length}`);
     assert.ok(sock.sent[0].text?.includes('✅ *EPIC FREE GAMES ON* ✅'), 'ON confirmation');
+    assert.ok(sock.sent[0].text?.includes('checked every hour'), 'ON confirmation says hourly checks');
     assert.ok(sock.sent[0].text?.includes('💡 Use `/epicoff` to stop'), 'ON confirmation footer');
     assert.ok(sock.sent[1].text?.includes('*Strange Antiquities*'), 'immediate game post');
     assert.equal(await db.isGamePosted('72bd05148adb4e2cacb8b2efaa4c0297', GROUP), true);
@@ -458,6 +477,28 @@ await test('handler: /epicoff disables and reports already-off', async () => {
     assert.ok(offMsg.includes('💡 Use `/epicon` to enable again'), 'OFF footer');
     await handleEpicOff(sock, GROUP, SENDER, { groupManager: gm, originalMsg: null });
     assert.ok(sock.sent[sock.sent.length - 1].text.includes('EPIC FREE GAMES ALREADY OFF'), 'already-off reply');
+});
+
+// ── 6. scheduler: hourly at :35, no Thursday wait ─────────────────────────
+await test('scheduler: next check is the next :35, at most an hour away', async () => {
+    const ist = (iso) => msUntilNextEpicCheck('Asia/Kolkata', new Date(iso).getTime());
+    // 18:30 IST → 18:35 IST; 21:30 IST swap → 21:35 IST check.
+    assert.equal(ist('2026-12-22T13:00:00.000Z'), 5 * 60_000);
+    assert.equal(ist('2026-12-22T16:00:00.000Z'), 5 * 60_000);
+    // Exactly on a slot → next hour's slot; just past → 59 minutes.
+    assert.equal(ist('2026-12-22T13:05:00.000Z'), 60 * 60_000);
+    assert.equal(ist('2026-12-22T13:06:00.000Z'), 59 * 60_000);
+    // Any weekday works — Tuesday night included, no Thursday wait.
+    assert.ok(ist('2026-12-22T18:45:00.000Z') <= 60 * 60_000);
+});
+
+await test('format: feed originalPrice "0" omits the price line', async () => {
+    const caption = formatEpicGameCaption(
+        { title: 'Demonic Mahjong', description: '', originalPrice: '0', endDate: '2026-12-22T16:00:00.000Z', claimUrl: 'https://store.epicgames.com/p/demonic-mahjong-b2778d' },
+        null
+    );
+    assert.ok(!caption.includes('💰'), 'no wrong ~0~ price line');
+    assert.ok(caption.includes('*Demonic Mahjong*'));
 });
 
 console.log(`\n${passed} Epic checks passed`);

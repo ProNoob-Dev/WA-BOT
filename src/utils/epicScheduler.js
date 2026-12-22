@@ -1,28 +1,28 @@
 /**
- * Schedule Epic free games checks: every Thursday 21:35 IST (right after
- * Epic's 21:30 IST / 16:00 UTC swap) plus a daily 10:00 IST re-check as
- * backup for a missed swap. Mirrors the news scheduler's setTimeout-to-next-
- * slot pattern, weekday-aware. No durable slot store: the per-group posted
- * dedup in EpicGamesDatabase already makes a double run a no-op.
+ * Schedule Epic free games checks every hour at :35 (timezone), plus one
+ * check a minute after boot. Epic swaps games at 21:30 IST (16:00 UTC) —
+ * weekly normally, daily during holiday mystery-game runs — so the 21:35
+ * check catches a swap minutes after it lands instead of waiting for a
+ * Thursday/daily slot. No durable slot store: the per-group posted dedup
+ * in EpicGamesDatabase makes repeat checks a no-op, so a game posts once
+ * per /epicon group, as soon as a check first sees it.
  */
 
 import { logger } from './logger.js';
-import { zonedParts, weekdayShortInTimezone } from './newsScheduler.js';
+import { zonedParts } from './newsScheduler.js';
 
-const WEEKLY_SLOT = { hour: 21, minute: 35, weekday: 'Thu' };
-const DAILY_SLOT = { hour: 10, minute: 0, weekday: null };
+const CHECK_MINUTE = 35;
+const BOOT_DELAY_MS = 60_000;
 
-function msUntilSlot(slot, timezone, fromMs = Date.now()) {
-    for (let addMin = 0; addMin <= 8 * 24 * 60; addMin++) {
+/** Ms until the next :35 wall-clock minute in `timezone` (1–60 min). */
+export function msUntilNextEpicCheck(timezone, fromMs = Date.now()) {
+    for (let addMin = 1; addMin <= 60; addMin++) {
         const candidate = new Date(fromMs + addMin * 60_000);
-        const p = zonedParts(candidate, timezone);
-        if (p.hour === slot.hour && p.minute === slot.minute) {
-            if (!slot.weekday || weekdayShortInTimezone(candidate, timezone) === slot.weekday) {
-                return Math.max(addMin, 1) * 60_000;
-            }
+        if (zonedParts(candidate, timezone).minute === CHECK_MINUTE) {
+            return addMin * 60_000;
         }
     }
-    return 8 * 24 * 60 * 60 * 1000;
+    return 60 * 60_000;
 }
 
 /**
@@ -38,37 +38,34 @@ export function startEpicScheduler({ getSock, botState, epicController, config }
     let stopped = false;
     const timezone = config.NEWS_TIMEZONE || 'Asia/Kolkata';
 
-    const scheduleNext = () => {
+    const scheduleNext = (delay) => {
         if (stopped) {
             return;
         }
-        const delay = Math.min(
-            msUntilSlot(WEEKLY_SLOT, timezone),
-            msUntilSlot(DAILY_SLOT, timezone)
-        );
         const nextAt = new Date(Date.now() + delay).toLocaleString('en-IN', {
             timeZone: timezone,
             dateStyle: 'medium',
             timeStyle: 'short',
         });
-        logger.info(`🎮 Next Epic free games check scheduled at ${nextAt} (${timezone})`);
+        logger.info(
+            `🎮 Next Epic free games check scheduled at ${nextAt} (${timezone}), then hourly at :${CHECK_MINUTE}`
+        );
 
         timeout = setTimeout(async () => {
             try {
                 const sock = getSock();
-                if (!sock) {
-                    return;
+                if (sock) {
+                    await epicController.checkAndPostGames(sock, botState);
                 }
-                await epicController.checkAndPostGames(sock, botState);
             } catch (error) {
                 logger.error(`Epic scheduled check failed: ${error.message}`);
             } finally {
-                scheduleNext();
+                scheduleNext(msUntilNextEpicCheck(timezone));
             }
         }, delay);
     };
 
-    scheduleNext();
+    scheduleNext(BOOT_DELAY_MS);
 
     return {
         stop() {

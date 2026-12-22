@@ -40,7 +40,9 @@ export function formatEpicGameCaption(game, nextUp = null) {
         `*${escapeWhatsApp(game.title)}*`,
         '🏪 Epic Games Store • PC',
     ];
-    if (game.originalPrice) {
+    // Feed sometimes reports originalPrice "0" for a free game — no price
+    // line beats a wrong "~0~ → FREE" line.
+    if (/^\$[1-9]/.test(game.originalPrice || '')) {
         lines.push(`💰 ~${escapeWhatsApp(game.originalPrice)}~ → *FREE*`);
     }
     lines.push(`⏰ Claim before: ${formatEpicDateIST(game.endDate)}`);
@@ -61,4 +63,4 @@ export function formatEpicGameCaption(game, nextUp = null) {
 }
 
 export const EPIC_NONE_FREE_TEXT =
-    '📭 No free Epic games right now. New ones drop every Thursday, 9:30 PM IST.';
+    '📭 No free Epic games right now. The bot checks every hour and posts new ones as soon as they drop.';

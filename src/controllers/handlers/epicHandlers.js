@@ -37,7 +37,7 @@ export async function handleEpicOn(sock, chatId, senderJid, { groupManager, epic
         r += '✅ *EPIC FREE GAMES ON* ✅\n';
         r += `${BAR}\n\n`;
         r += `📢 *Group:* ${groupName}\n\n`;
-        r += '🎮 This group will get the new Epic free game every Thursday after 9:30 PM (IST) — poster + details, auto-posted.\n\n';
+        r += '🎮 Epic is checked every hour — a new free game is auto-posted here as soon as it drops, poster + details.\n\n';
         r += `${BAR}\n`;
         r += '💡 Use `/epicoff` to stop';
 
