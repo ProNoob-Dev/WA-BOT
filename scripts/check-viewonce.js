@@ -88,6 +88,22 @@ import { extractViewOnceMedia, hydrateViewOnceMedia } from '../src/controllers/h
     assert.equal(hydrated.caption, 'c');
 }
 
+// Own view-once synced from phone: deviceSentMessage wrapper
+{
+    const r = extractViewOnceMedia({
+        deviceSentMessage: {
+            message: {
+                viewOnceMessageV2: {
+                    message: { imageMessage: { url: 'u', directPath: '/v/y', mediaKey: Buffer.from('a') } },
+                },
+            },
+        },
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.viewOnce, true);
+    assert.equal(r.media.directPath, '/v/y');
+}
+
 console.log('OK viewonce extract');
 process.exit(0);
 process.exit(0);

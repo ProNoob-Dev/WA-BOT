@@ -6,7 +6,7 @@
 import { downloadContentFromMessage, downloadMediaMessage } from 'baileys';
 import { logger } from '../../utils/logger.js';
 import { buildQuotedTargetMessage, getContextInfo, safeSendMessage } from '../../utils/waMessage.js';
-import { loadViewOnceMedia } from '../../utils/viewOnceStore.js';
+import { loadViewOnceMedia, saveViewOnceMedia } from '../../utils/viewOnceStore.js';
 
 async function streamToBuffer(stream) {
     const chunks = [];
@@ -52,6 +52,11 @@ export function extractViewOnceMedia(quoted) {
         }
         if (cur.documentWithCaptionMessage?.message) {
             cur = cur.documentWithCaptionMessage.message;
+            continue;
+        }
+        // Own view-once sent from the phone syncs to the bot wrapped like this.
+        if (cur.deviceSentMessage?.message) {
+            cur = cur.deviceSentMessage.message;
             continue;
         }
         break;
@@ -138,31 +143,42 @@ const hasDownloadUrl = (m) => Boolean(m?.url || m?.directPath);
  * message (same pattern as waDocument), else ask sender to re-upload.
  */
 export async function hydrateViewOnceMedia(sock, originalMsg, extracted) {
-    if (!extracted?.ok || hasDownloadUrl(extracted.media)) return extracted;
+    if (!extracted?.ok) return extracted;
     const target = buildQuotedTargetMessage(originalMsg);
     const ctx = getContextInfo(originalMsg?.message);
     const remoteJid = target?.key?.remoteJid || ctx?.remoteJid || originalMsg?.key?.remoteJid;
     const id = target?.key?.id || ctx?.stanzaId;
+    // Captured-on-arrival buffer beats every stub path.
+    const fromStore = await loadViewOnceMedia(remoteJid, id);
+    if (fromStore?.buffer?.length) {
+        logger.info(`ViewOnce hydrate id=${id} source=captured-buffer bytes=${fromStore.buffer.length}`);
+        return { ...extracted, kind: fromStore.kind || extracted.kind, caption: fromStore.caption || extracted.caption, buffer: fromStore.buffer };
+    }
+    if (hasDownloadUrl(extracted.media)) return extracted;
     const cached =
         (id && remoteJid ? sock?.__getCachedMessage?.({ remoteJid, id }) : null) ||
         (id ? sock?.__findCachedMessageById?.(id) : null);
     const fromCache = cached ? extractViewOnceMedia(cached) : null;
+    logger.info(
+        `ViewOnce hydrate id=${id} cache=${cached ? 'hit' : 'miss'} cacheUrl=${Boolean(fromCache?.ok && hasDownloadUrl(fromCache.media))} store=${fromStore ? 'hit' : 'miss'}`
+    );
     if (fromCache?.ok && hasDownloadUrl(fromCache.media)) return fromCache;
-    const fromStore = await loadViewOnceMedia(remoteJid, id);
     if (fromStore?.ok && hasDownloadUrl(fromStore.media)) return fromStore;
     if (target && sock?.updateMediaMessage) {
         try {
             const updated = await sock.updateMediaMessage(target);
             const fromReupload = updated?.message ? extractViewOnceMedia(updated.message) : null;
             if (fromReupload?.ok && hasDownloadUrl(fromReupload.media)) return fromReupload;
+            logger.warn(`ViewOnce reupload id=${id} returned no url/directPath`);
         } catch (err) {
-            logger.debug(`ViewOnce reupload skipped: ${err.message}`);
+            logger.warn(`ViewOnce reupload failed id=${id}: ${err.message}`);
         }
     }
     return extracted;
 }
 
 async function downloadViewOnce(sock, originalMsg, extracted) {
+    if (extracted.buffer?.length) return extracted.buffer;
     if (hasDownloadUrl(extracted.media)) {
         return streamToBuffer(await downloadContentFromMessage(extracted.media, extracted.kind));
     }
@@ -174,6 +190,43 @@ async function downloadViewOnce(sock, originalMsg, extracted) {
     });
     if (!buf?.length) throw new Error('empty media buffer');
     return buf;
+}
+
+const captureInFlight = new Set();
+
+/**
+ * Capture view-once media the moment it arrives. Quoted stubs strip
+ * url/directPath and re-upload of a quoted stub fails (live log 23 Dec
+ * 03:54 IST), so /vv must not depend on the quote at all: download now,
+ * while the original message (correct key/participant) is in hand, and
+ * persist the buffer keyed by message id.
+ */
+export async function captureViewOnce(sock, msg) {
+    const extracted = extractViewOnceMedia(msg?.message);
+    if (!extracted.ok || !extracted.viewOnce) return;
+    const { remoteJid, id, fromMe } = msg.key || {};
+    if (!remoteJid || !id || captureInFlight.has(id)) return;
+    captureInFlight.add(id);
+    const fields = ['url', 'directPath', 'mediaKey'].filter((f) => extracted.media?.[f]).join('+') || 'none';
+    logger.info(`ViewOnce seen id=${id} kind=${extracted.kind} fromMe=${Boolean(fromMe)} fields=${fields}`);
+    try {
+        let media = extracted;
+        if (!hasDownloadUrl(media.media) && sock?.updateMediaMessage) {
+            const updated = await sock.updateMediaMessage(msg);
+            const fromReupload = updated?.message ? extractViewOnceMedia(updated.message) : null;
+            if (fromReupload?.ok && hasDownloadUrl(fromReupload.media)) media = fromReupload;
+        }
+        const buf = await streamToBuffer(await downloadContentFromMessage(media.media, media.kind));
+        if (!buf.length) throw new Error('empty media buffer');
+        // Mongo doc cap: keep base64 under ~15MB; bigger media keeps metadata only.
+        await saveViewOnceMedia(remoteJid, id, media, buf.length <= 11 * 1024 * 1024 ? buf : null);
+        logger.info(`ViewOnce captured id=${id} bytes=${buf.length}`);
+    } catch (err) {
+        logger.warn(`ViewOnce capture failed id=${id}: ${err.message}`);
+        await saveViewOnceMedia(remoteJid, id, extracted).catch(() => {});
+    } finally {
+        captureInFlight.delete(id);
+    }
 }
 
 export async function handleViewOnce(sock, chatId, senderJid, originalMsg) {

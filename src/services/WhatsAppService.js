@@ -31,8 +31,7 @@ import { ensureAudioStickerProtoPatched } from '../utils/audioSticker.js';
 import { findCommand } from '../commands/registry.js';
 import { isStickerForwardReady } from '../utils/stickerDownload.js';
 import { groupMessageTracker } from '../utils/groupMessageTracker.js';
-import { extractViewOnceMedia } from '../controllers/handlers/viewOnceHandler.js';
-import { saveViewOnceMedia } from '../utils/viewOnceStore.js';
+import { captureViewOnce } from '../controllers/handlers/viewOnceHandler.js';
 import { groupParticipantSnapshot } from '../utils/groupParticipantSnapshot.js';
 import { restorePendingDeletes } from '../utils/autoDelete.js';
 import { config } from '../config/config.js';
@@ -724,12 +723,9 @@ class WhatsAppService {
             if (oldest) this._messageCache.delete(oldest);
         }
         this._messageCache.set(`${msg.key.remoteJid}:${msg.key.id}`, msg.message);
-        // View-once originals carry url/directPath that quoted stubs strip;
-        // persist so /vv works after restart / cache eviction.
-        const vo = extractViewOnceMedia(msg.message);
-        if (vo.ok && vo.viewOnce && (vo.media.url || vo.media.directPath)) {
-            void saveViewOnceMedia(msg.key.remoteJid, msg.key.id, vo);
-        }
+        // Quoted view-once stubs strip url/directPath and stub re-upload
+        // fails, so capture the media itself on arrival for /vv.
+        void captureViewOnce(this.sock, msg).catch(() => {});
     }
 
     async resolveStickerSourceChannels() {

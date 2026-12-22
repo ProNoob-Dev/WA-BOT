@@ -30,9 +30,9 @@ function deserialize(value) {
     return value;
 }
 
-export async function saveViewOnceMedia(remoteJid, id, extracted) {
+export async function saveViewOnceMedia(remoteJid, id, extracted, buffer = null) {
     if (!remoteJid || !id || !extracted?.ok) return;
-    if (!extracted.media?.url && !extracted.media?.directPath) return;
+    if (!buffer?.length && !extracted.media?.url && !extracted.media?.directPath) return;
     try {
         await getMongoDb().collection('viewonce_media').updateOne(
             { remoteJid, id },
@@ -43,13 +43,16 @@ export async function saveViewOnceMedia(remoteJid, id, extracted) {
                     kind: extracted.kind,
                     caption: extracted.caption || '',
                     media: serialize(extracted.media),
+                    // ponytail: base64 in one doc, capped by caller (~11MB buffer);
+                    // GridFS only if big view-once videos must survive restarts.
+                    ...(buffer?.length ? { bufferB64: buffer.toString('base64') } : {}),
                     savedAt: new Date(),
                 },
             },
             { upsert: true }
         );
     } catch (err) {
-        logger.debug(`ViewOnce persist skipped: ${err.message}`);
+        logger.warn(`ViewOnce persist failed: ${err.message}`);
     }
 }
 
@@ -60,10 +63,16 @@ export async function loadViewOnceMedia(remoteJid, id) {
         const doc =
             (remoteJid && (await col.findOne({ remoteJid, id }))) ||
             (await col.findOne({ id }));
-        if (!doc?.media) return null;
-        return { ok: true, kind: doc.kind, caption: doc.caption || '', media: deserialize(doc.media) };
+        if (!doc?.media && !doc?.bufferB64) return null;
+        return {
+            ok: true,
+            kind: doc.kind,
+            caption: doc.caption || '',
+            media: doc.media ? deserialize(doc.media) : {},
+            buffer: doc.bufferB64 ? Buffer.from(doc.bufferB64, 'base64') : null,
+        };
     } catch (err) {
-        logger.debug(`ViewOnce load skipped: ${err.message}`);
+        logger.warn(`ViewOnce load failed: ${err.message}`);
         return null;
     }
 }
