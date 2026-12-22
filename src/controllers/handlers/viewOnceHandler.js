@@ -6,6 +6,7 @@
 import { downloadContentFromMessage, downloadMediaMessage } from 'baileys';
 import { logger } from '../../utils/logger.js';
 import { buildQuotedTargetMessage, getContextInfo, safeSendMessage } from '../../utils/waMessage.js';
+import { loadViewOnceMedia } from '../../utils/viewOnceStore.js';
 
 async function streamToBuffer(stream) {
     const chunks = [];
@@ -86,6 +87,7 @@ export function extractViewOnceMedia(quoted) {
             kind: 'image',
             media: image,
             caption: String(image.caption || ''),
+            viewOnce: sawWrapper || flagged,
         };
     }
     if (video) {
@@ -94,6 +96,7 @@ export function extractViewOnceMedia(quoted) {
             kind: 'video',
             media: video,
             caption: String(video.caption || ''),
+            viewOnce: sawWrapper || flagged,
         };
     }
     if (audio) {
@@ -102,6 +105,7 @@ export function extractViewOnceMedia(quoted) {
             kind: 'audio',
             media: audio,
             caption: '',
+            viewOnce: sawWrapper || flagged,
         };
     }
 
@@ -138,9 +142,13 @@ export async function hydrateViewOnceMedia(sock, originalMsg, extracted) {
     const ctx = getContextInfo(originalMsg?.message);
     const remoteJid = target?.key?.remoteJid || ctx?.remoteJid || originalMsg?.key?.remoteJid;
     const id = target?.key?.id || ctx?.stanzaId;
-    const cached = id && remoteJid ? sock?.__getCachedMessage?.({ remoteJid, id }) : null;
+    const cached =
+        (id && remoteJid ? sock?.__getCachedMessage?.({ remoteJid, id }) : null) ||
+        (id ? sock?.__findCachedMessageById?.(id) : null);
     const fromCache = cached ? extractViewOnceMedia(cached) : null;
     if (fromCache?.ok && hasDownloadUrl(fromCache.media)) return fromCache;
+    const fromStore = await loadViewOnceMedia(remoteJid, id);
+    if (fromStore?.ok && hasDownloadUrl(fromStore.media)) return fromStore;
     if (target && sock?.updateMediaMessage) {
         try {
             const updated = await sock.updateMediaMessage(target);

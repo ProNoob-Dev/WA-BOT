@@ -31,6 +31,8 @@ import { ensureAudioStickerProtoPatched } from '../utils/audioSticker.js';
 import { findCommand } from '../commands/registry.js';
 import { isStickerForwardReady } from '../utils/stickerDownload.js';
 import { groupMessageTracker } from '../utils/groupMessageTracker.js';
+import { extractViewOnceMedia } from '../controllers/handlers/viewOnceHandler.js';
+import { saveViewOnceMedia } from '../utils/viewOnceStore.js';
 import { groupParticipantSnapshot } from '../utils/groupParticipantSnapshot.js';
 import { restorePendingDeletes } from '../utils/autoDelete.js';
 import { config } from '../config/config.js';
@@ -331,6 +333,14 @@ class WhatsAppService {
         this.sock.__getCachedMessage = (key) => {
             if (!key?.remoteJid || !key?.id) return undefined;
             return this._messageCache.get(`${key.remoteJid}:${key.id}`);
+        };
+        // Quoted ctx remoteJid can differ (lid vs group) — fall back to id scan.
+        this.sock.__findCachedMessageById = (id) => {
+            if (!id) return undefined;
+            for (const [k, v] of this._messageCache) {
+                if (k.endsWith(`:${id}`)) return v;
+            }
+            return undefined;
         };
 
         this._wrapOutgoingMessageTracking();
@@ -714,6 +724,12 @@ class WhatsAppService {
             if (oldest) this._messageCache.delete(oldest);
         }
         this._messageCache.set(`${msg.key.remoteJid}:${msg.key.id}`, msg.message);
+        // View-once originals carry url/directPath that quoted stubs strip;
+        // persist so /vv works after restart / cache eviction.
+        const vo = extractViewOnceMedia(msg.message);
+        if (vo.ok && vo.viewOnce && (vo.media.url || vo.media.directPath)) {
+            void saveViewOnceMedia(msg.key.remoteJid, msg.key.id, vo);
+        }
     }
 
     async resolveStickerSourceChannels() {
