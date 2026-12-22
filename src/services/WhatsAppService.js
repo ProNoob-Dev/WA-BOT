@@ -143,7 +143,7 @@ class WhatsAppService {
 
         /** @type {Map<string, import('baileys').proto.IMessage>} */
         this._messageCache = new Map();
-        this._messageCacheMax = 180;
+        this._messageCacheMax = 1000; // quoted-media hydration (/vv, /roast) needs originals to survive busy groups
         
         // Give admin panel access to auth database for clearing
         if (this.adminPanel && this.authDatabase) {

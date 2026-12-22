@@ -3,7 +3,7 @@
  * Run: node scripts/check-viewonce.js
  */
 import assert from 'assert';
-import { extractViewOnceMedia } from '../src/controllers/handlers/viewOnceHandler.js';
+import { extractViewOnceMedia, hydrateViewOnceMedia } from '../src/controllers/handlers/viewOnceHandler.js';
 
 // Legacy wrapper
 {
@@ -64,6 +64,28 @@ import { extractViewOnceMedia } from '../src/controllers/handlers/viewOnceHandle
 {
     const r = extractViewOnceMedia({ conversation: 'View once photo' });
     assert.equal(r.ok, false);
+}
+
+// Quoted stub without url/directPath hydrates from cached original
+{
+    const stub = extractViewOnceMedia({
+        imageMessage: { viewOnce: true, mediaKey: Buffer.from('a') },
+    });
+    assert.equal(stub.ok, true);
+    assert.equal(Boolean(stub.media.url || stub.media.directPath), false);
+    const sock = {
+        __getCachedMessage: ({ remoteJid, id }) =>
+            remoteJid === 'g@g.us' && id === 'ABC'
+                ? { viewOnceMessageV2: { message: { imageMessage: { url: 'u', directPath: '/v/x', mediaKey: Buffer.from('a'), caption: 'c' } } } }
+                : undefined,
+    };
+    const originalMsg = {
+        key: { remoteJid: 'g@g.us', id: 'CMD' },
+        message: { extendedTextMessage: { text: '/vv', contextInfo: { stanzaId: 'ABC', remoteJid: 'g@g.us', quotedMessage: { imageMessage: { viewOnce: true, mediaKey: Buffer.from('a') } } } } },
+    };
+    const hydrated = await hydrateViewOnceMedia(sock, originalMsg, stub);
+    assert.equal(hydrated.media.directPath, '/v/x');
+    assert.equal(hydrated.caption, 'c');
 }
 
 console.log('OK viewonce extract');

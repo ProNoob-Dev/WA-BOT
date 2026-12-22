@@ -3,9 +3,9 @@
  * with /vv to re-send it as a normal message.
  */
 
-import { downloadContentFromMessage } from 'baileys';
+import { downloadContentFromMessage, downloadMediaMessage } from 'baileys';
 import { logger } from '../../utils/logger.js';
-import { buildQuotedTargetMessage, safeSendMessage } from '../../utils/waMessage.js';
+import { buildQuotedTargetMessage, getContextInfo, safeSendMessage } from '../../utils/waMessage.js';
 
 async function streamToBuffer(stream) {
     const chunks = [];
@@ -125,6 +125,48 @@ function resolveQuotedMessage(originalMsg) {
     );
 }
 
+const hasDownloadUrl = (m) => Boolean(m?.url || m?.directPath);
+
+/**
+ * Quoted view-once stubs often strip url/directPath (log: "No valid media
+ * URL or directPath present in message"). Hydrate from the cached original
+ * message (same pattern as waDocument), else ask sender to re-upload.
+ */
+export async function hydrateViewOnceMedia(sock, originalMsg, extracted) {
+    if (!extracted?.ok || hasDownloadUrl(extracted.media)) return extracted;
+    const target = buildQuotedTargetMessage(originalMsg);
+    const ctx = getContextInfo(originalMsg?.message);
+    const remoteJid = target?.key?.remoteJid || ctx?.remoteJid || originalMsg?.key?.remoteJid;
+    const id = target?.key?.id || ctx?.stanzaId;
+    const cached = id && remoteJid ? sock?.__getCachedMessage?.({ remoteJid, id }) : null;
+    const fromCache = cached ? extractViewOnceMedia(cached) : null;
+    if (fromCache?.ok && hasDownloadUrl(fromCache.media)) return fromCache;
+    if (target && sock?.updateMediaMessage) {
+        try {
+            const updated = await sock.updateMediaMessage(target);
+            const fromReupload = updated?.message ? extractViewOnceMedia(updated.message) : null;
+            if (fromReupload?.ok && hasDownloadUrl(fromReupload.media)) return fromReupload;
+        } catch (err) {
+            logger.debug(`ViewOnce reupload skipped: ${err.message}`);
+        }
+    }
+    return extracted;
+}
+
+async function downloadViewOnce(sock, originalMsg, extracted) {
+    if (hasDownloadUrl(extracted.media)) {
+        return streamToBuffer(await downloadContentFromMessage(extracted.media, extracted.kind));
+    }
+    const target = buildQuotedTargetMessage(originalMsg);
+    if (!target) throw new Error('media link missing in quoted message');
+    const buf = await downloadMediaMessage(target, 'buffer', {}, {
+        reuploadRequest: sock?.updateMediaMessage?.bind(sock),
+        getMessage: async (key) => sock?.__getCachedMessage?.(key),
+    });
+    if (!buf?.length) throw new Error('empty media buffer');
+    return buf;
+}
+
 export async function handleViewOnce(sock, chatId, senderJid, originalMsg) {
     const quoted = resolveQuotedMessage(originalMsg);
 
@@ -143,7 +185,7 @@ export async function handleViewOnce(sock, chatId, senderJid, originalMsg) {
         return;
     }
 
-    const extracted = extractViewOnceMedia(quoted);
+    let extracted = extractViewOnceMedia(quoted);
     if (!extracted.ok) {
         const text =
             extracted.reason === 'opened_or_missing'
@@ -158,27 +200,22 @@ export async function handleViewOnce(sock, chatId, senderJid, originalMsg) {
     await safeSendMessage(sock, chatId, { text: '⏳ Processing view-once media…' }, originalMsg);
 
     try {
+        extracted = await hydrateViewOnceMedia(sock, originalMsg, extracted);
         let mediaMsg;
         if (extracted.kind === 'image') {
-            const buf = await streamToBuffer(
-                await downloadContentFromMessage(extracted.media, 'image')
-            );
+            const buf = await downloadViewOnce(sock, originalMsg, extracted);
             mediaMsg = {
                 image: buf,
                 caption: extracted.caption || '📸 *View-once image revealed* 🔓',
             };
         } else if (extracted.kind === 'video') {
-            const buf = await streamToBuffer(
-                await downloadContentFromMessage(extracted.media, 'video')
-            );
+            const buf = await downloadViewOnce(sock, originalMsg, extracted);
             mediaMsg = {
                 video: buf,
                 caption: extracted.caption || '🎥 *View-once video revealed* 🔓',
             };
         } else {
-            const buf = await streamToBuffer(
-                await downloadContentFromMessage(extracted.media, 'audio')
-            );
+            const buf = await downloadViewOnce(sock, originalMsg, extracted);
             mediaMsg = {
                 audio: buf,
                 ptt: extracted.media.ptt === true,
@@ -192,7 +229,7 @@ export async function handleViewOnce(sock, chatId, senderJid, originalMsg) {
         await safeSendMessage(
             sock,
             chatId,
-            { text: `❌ Failed to reveal view-once: ${err.message}` },
+            { text: `❌ Failed to reveal view-once: ${err.message}\n_Reply to it before opening; bot must have seen the original message._` },
             originalMsg
         );
     }
