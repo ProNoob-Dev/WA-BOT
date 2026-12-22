@@ -66,6 +66,7 @@ export function extractViewOnceMedia(quoted) {
     const audio = cur.audioMessage;
     const flagOf = (m) => m && (m.viewOnce === true || m.viewOnce === 1 || m.viewOnce === '1');
     const flagged = flagOf(image) || flagOf(video) || flagOf(audio);
+    const strictViewOnce = sawWrapper || flagged;
     const downloadable = (m) =>
         Boolean(m && (m.mediaKey || m.directPath || m.url || m.mediaKeyTimestamp));
 
@@ -87,7 +88,7 @@ export function extractViewOnceMedia(quoted) {
             kind: 'image',
             media: image,
             caption: String(image.caption || ''),
-            viewOnce: sawWrapper || flagged,
+            viewOnce: strictViewOnce,
         };
     }
     if (video) {
@@ -96,7 +97,7 @@ export function extractViewOnceMedia(quoted) {
             kind: 'video',
             media: video,
             caption: String(video.caption || ''),
-            viewOnce: sawWrapper || flagged,
+            viewOnce: strictViewOnce,
         };
     }
     if (audio) {
@@ -105,7 +106,7 @@ export function extractViewOnceMedia(quoted) {
             kind: 'audio',
             media: audio,
             caption: '',
-            viewOnce: sawWrapper || flagged,
+            viewOnce: strictViewOnce,
         };
     }
 
