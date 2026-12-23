@@ -19,7 +19,7 @@
  * Run: node scripts/check-insta-savereel.js
  */
 import assert from 'node:assert/strict';
-import { savereelResolver, resolveMediaList } from '../src/controllers/handlers/instaHandlers.js';
+import { savereelResolver, resolveMediaList, normalizeVideoAudio } from '../src/controllers/handlers/instaHandlers.js';
 
 const REEL_URL = 'https://www.instagram.com/reel/Dgg-Bvqy00o/?avpt=dmM4MTc1N3BlYWUz';
 
@@ -82,6 +82,20 @@ const dl = await fetch(reelVideo, {
 assert.ok(dl.ok || dl.status === 206, `reel download must answer 200/206, got ${dl.status}`);
 assert.match(dl.headers.get('content-type') || '', /video\/mp4/, 'reel download must be MP4');
 await dl.body?.cancel().catch(() => {});
+
+// Regression (23 Dec 2026, same reel): downloaded video had no audio on
+// WhatsApp. Stream existed as HE-AAC (SBR), which WhatsApp plays silent.
+// normalizeVideoAudio must produce AAC-LC.
+{
+    const { writeFileSync, rmSync } = await import('fs');
+    const { execFileSync } = await import('child_process');
+    const buf = Buffer.from(await (await fetch(reelVideo)).arrayBuffer());
+    writeFileSync('/tmp/check-reel.mp4', buf);
+    const out = await normalizeVideoAudio('/tmp/check-reel.mp4', 'InstaCheck');
+    const probe = execFileSync('ffprobe', ['-v','error','-select_streams','a','-show_entries','stream=codec_name,profile','-of','csv', out], {encoding:'utf8'});
+    assert.match(probe, /aac,LC/, `audio must be AAC-LC after normalize, got ${probe.trim()}`);
+    rmSync('/tmp/check-reel.mp4', {force:true}); rmSync(out, {force:true});
+}
 
 console.log(`OK — SaveReel resolved the reel in ${(elapsed / 1000).toFixed(1)}s, video URL serves MP4, ?l=1 and image-only regressions pass.`);
 process.exit(0);

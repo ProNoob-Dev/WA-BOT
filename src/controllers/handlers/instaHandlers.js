@@ -11,6 +11,58 @@ import { extractInstagramUrl, isSupportedInstagramUrl } from '../../utils/instag
 import { extractTwitterUrl, isSupportedTwitterUrl } from '../../utils/twitterUrl.js';
 import { fetchTwitterMedia } from '../../utils/twitterMedia.js';
 import { safeSendMessage } from '../../utils/waMessage.js';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
+
+let ffmpegPathPromise = null;
+function resolveFfmpegPath() {
+    ffmpegPathPromise ??= (async () => {
+        if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
+        try {
+            const { default: ffmpegStatic } = await import('ffmpeg-static');
+            const { existsSync } = await import('fs');
+            if (ffmpegStatic && existsSync(ffmpegStatic)) return ffmpegStatic;
+        } catch { /* fall through to PATH */ }
+        return 'ffmpeg';
+    })();
+    return ffmpegPathPromise;
+}
+
+/**
+ * Instagram serves reel audio as HE-AAC (SBR, mp4a.40.5). The stream is
+ * there and audible in players, but WhatsApp plays it silent. Transcode
+ * only the audio to AAC-LC (video stream-copied) so WhatsApp keeps sound.
+ * Videos already carrying AAC-LC, or with no audio at all, pass through.
+ * Returns the path to send (original on any ffmpeg failure).
+ */
+export async function normalizeVideoAudio(filePath, logLabel = 'Insta') {
+    const ffmpeg = await resolveFfmpegPath();
+    let probe = '';
+    try {
+        await execFileAsync(ffmpeg, ['-i', filePath], { timeout: 30_000 });
+    } catch (err) {
+        probe = err.stderr || '';
+    }
+    const audioLine = probe.split('\n').find((l) => /Audio:/.test(l)) || '';
+    if (!audioLine || /Audio: aac \(LC\)/.test(audioLine)) return filePath;
+    const outPath = `${filePath}.aac.mp4`;
+    try {
+        await execFileAsync(ffmpeg, [
+            '-y', '-i', filePath,
+            '-map', '0:v:0', '-map', '0:a:0',
+            '-c:v', 'copy', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k',
+            '-movflags', '+faststart', outPath,
+        ], { timeout: 300_000 });
+        logger.info(`${logLabel}: transcoded audio to AAC-LC (${audioLine.trim().slice(0, 80)})`);
+        return outPath;
+    } catch (err) {
+        logger.warn(`${logLabel}: audio transcode failed, sending original: ${err.message}`);
+        await fsp.rm(outPath, { force: true }).catch(() => {});
+        return filePath;
+    }
+}
 
 // Media caps: WhatsApp plays videos as media up to ~64 MB; anything bigger is
 // sent as a document (WhatsApp allows up to 2 GB). MEDIA_MAX_BYTES is the
@@ -285,13 +337,15 @@ async function handleMediaDownload(sock, chatId, args, quotedMessage, opts) {
                 const tmpPath = createMediaTempFile('twdl_');
                 try {
                     await downloadMediaToFile(mediaList[i].url, tmpPath, { maxBytes: MAX_MEDIA_BYTES });
-                    const size = (await fsp.stat(tmpPath)).size;
+                    let sendPath = tmpPath;
+                    if (mediaList[i].type === 'video') sendPath = await normalizeVideoAudio(tmpPath, logLabel);
+                    const size = (await fsp.stat(sendPath)).size;
                     logger.info(`${logLabel}: downloaded item ${i + 1}/${total} via ${name} (${size} bytes)`);
                     if (size <= MEDIA_AS_VIDEO_BYTES) {
-                        const buffer = await fsp.readFile(tmpPath);
+                        const buffer = await fsp.readFile(sendPath);
                         await sendDownloadedMedia(sock, chatId, buffer, null, i, fileNamePrefix, mediaList[i].gif === true);
                     } else {
-                        await sendLargeMediaAsDocument(sock, chatId, tmpPath, quotedMessage, `${fileNamePrefix}_${i + 1}`);
+                        await sendLargeMediaAsDocument(sock, chatId, sendPath, quotedMessage, `${fileNamePrefix}_${i + 1}`);
                     }
                     sentCount++;
                 } catch (err) {
@@ -299,6 +353,7 @@ async function handleMediaDownload(sock, chatId, args, quotedMessage, opts) {
                     logger.warn(`${logLabel} item ${i + 1}/${total} via ${name} failed: ${err.message}`);
                 } finally {
                     await fsp.rm(tmpPath, { force: true }).catch(() => {});
+                    await fsp.rm(`${tmpPath}.aac.mp4`, { force: true }).catch(() => {});
                 }
                 await new Promise((r) => setTimeout(r, 1000));
             }
