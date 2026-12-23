@@ -19,13 +19,27 @@ const execFileAsync = promisify(execFile);
 let ffmpegPathPromise = null;
 function resolveFfmpegPath() {
     ffmpegPathPromise ??= (async () => {
-        if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
+        // Pick the first candidate that actually runs. On Koyeb (Alpine)
+        // the ffmpeg-static binary can exist but fail to exec, and the old
+        // code then silently sent the original silent-on-WhatsApp file.
+        const candidates = [];
+        if (process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
+        candidates.push('ffmpeg');
         try {
             const { default: ffmpegStatic } = await import('ffmpeg-static');
             const { existsSync } = await import('fs');
-            if (ffmpegStatic && existsSync(ffmpegStatic)) return ffmpegStatic;
-        } catch { /* fall through to PATH */ }
-        return 'ffmpeg';
+            if (ffmpegStatic && existsSync(ffmpegStatic)) candidates.push(ffmpegStatic);
+        } catch { /* no bundled binary */ }
+        for (const candidate of candidates) {
+            try {
+                await execFileAsync(candidate, ['-version'], { timeout: 15_000 });
+                logger.info(`Insta: using ffmpeg at ${candidate}`);
+                return candidate;
+            } catch (err) {
+                logger.warn(`Insta: ffmpeg candidate ${candidate} not runnable: ${err.code || err.message}`);
+            }
+        }
+        return null;
     })();
     return ffmpegPathPromise;
 }
@@ -39,20 +53,31 @@ function resolveFfmpegPath() {
  */
 export async function normalizeVideoAudio(filePath, logLabel = 'Insta') {
     const ffmpeg = await resolveFfmpegPath();
+    if (!ffmpeg) {
+        logger.warn(`${logLabel}: no runnable ffmpeg, sending original (audio may be silent on WhatsApp)`);
+        return filePath;
+    }
     let probe = '';
     try {
         await execFileAsync(ffmpeg, ['-i', filePath], { timeout: 30_000 });
     } catch (err) {
         probe = err.stderr || '';
+        if (!probe) logger.warn(`${logLabel}: ffmpeg probe failed: ${err.code || err.message}`);
     }
     const audioLine = probe.split('\n').find((l) => /Audio:/.test(l)) || '';
-    if (!audioLine || /Audio: aac \(LC\)/.test(audioLine)) return filePath;
+    if (!audioLine) {
+        logger.warn(`${logLabel}: no audio stream found in probe, sending original`);
+        return filePath;
+    }
+    // Always re-encode: renditions vary per resolver/IP, and an AAC-LC
+    // label alone did not guarantee WhatsApp plays it (23 Dec reel).
+    logger.info(`${logLabel}: audio stream: ${audioLine.trim().slice(0, 100)}`);
     const outPath = `${filePath}.aac.mp4`;
     try {
         await execFileAsync(ffmpeg, [
             '-y', '-i', filePath,
             '-map', '0:v:0', '-map', '0:a:0',
-            '-c:v', 'copy', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k',
+            '-c:v', 'copy', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k', '-ac', '2', '-ar', '44100',
             '-movflags', '+faststart', outPath,
         ], { timeout: 300_000 });
         logger.info(`${logLabel}: transcoded audio to AAC-LC (${audioLine.trim().slice(0, 80)})`);

@@ -2,6 +2,7 @@ FROM node:22-alpine
 
 # Install dependencies for sharp and other native modules
 RUN apk add --no-cache \
+    ffmpeg \
     python3 \
     make \
     g++ \
