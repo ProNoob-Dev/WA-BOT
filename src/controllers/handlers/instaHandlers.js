@@ -70,7 +70,8 @@ async function savereelResolver(url) {
     const items = body.result?.items ?? [];
     return items
         .filter((item) => item?.href && (item.kind === 'video' || item.kind === 'image'))
-        .map((item) => ({ url: item.href, type: item.kind }));
+        // href can come back relative — absolutize against the resolver origin
+        .map((item) => ({ url: new URL(item.href, SAVEREEL_URL).href, type: item.kind }));
 }
 savereelResolver.resolverName = 'savereel';
 export { savereelResolver };
@@ -80,7 +81,21 @@ async function twitterApiResolver(url) {
 }
 twitterApiResolver.resolverName = 'fxtwitter';
 
-export async function resolveMediaList(url, resolvers, logLabel) {
+function isDownloadableUrl(value) {
+    try {
+        return ['http:', 'https:'].includes(new URL(value).protocol);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Every resolver's usable media list, in chain order. The download step
+ * walks these: a list whose items all fail to download hands over to the
+ * next resolver instead of giving up (snapsave can resolve a video whose
+ * URL then 403s, while SaveReel's proxy would have worked).
+ */
+export async function* resolveMediaCandidateStream(url, resolvers, logLabel, state = {}) {
     // A reel/TV link must yield a video. A resolver answering with only the
     // thumbnail image (SaveReel does this for some reels) is a miss, not a
     // result — fall through to the next resolver instead of sending the image.
@@ -88,30 +103,50 @@ export async function resolveMediaList(url, resolvers, logLabel) {
     let lastMessage = '';
     for (const resolver of resolvers) {
         const name = resolver.resolverName || 'resolver';
-        try {
-            const media = [];
-            const seen = new Set();
-            for (const m of await resolver(url)) {
-                // snapsave emits blank-url placeholders for GIF tweets — drop them
-                // so the chain falls through instead of reporting "no media".
-                if (!m?.url || seen.has(m.url)) continue;
-                seen.add(m.url);
-                media.push(m);
+        // SaveReel is flaky per-request: the same reel can answer
+        // thumbnail-only once and the real video seconds later, so a miss
+        // gets one retry before the chain moves on.
+        const attempts = name === 'savereel' ? 2 : 1;
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+            try {
+                const media = [];
+                const seen = new Set();
+                for (const m of await resolver(url)) {
+                    // Drop blank placeholders (snapsave GIF tweets) and junk
+                    // URLs (snapsave answered url="&dl=1" for a reel, which
+                    // then died at download with "Invalid URL").
+                    if (!isDownloadableUrl(m?.url) || seen.has(m.url)) continue;
+                    seen.add(m.url);
+                    media.push(m);
+                }
+                if (media.length && (!expectVideo || media.some((m) => m.type === 'video'))) {
+                    logger.info(`${logLabel}: ${name} resolved ${media.map((m) => m.type).join(',')} for ${url}`);
+                    yield { name, media };
+                    break;
+                }
+                lastMessage = lastMessage || (expectVideo && media.length
+                    ? 'Only the thumbnail image was found, no video. Try again later.'
+                    : 'No media URLs in the response.');
+                logger.warn(`${logLabel}: ${name} returned no usable media for ${url} (attempt ${attempt}/${attempts})`);
+            } catch (err) {
+                lastMessage = err.message || 'Unknown error.';
+                logger.warn(`${logLabel}: ${name} failed — ${lastMessage} (attempt ${attempt}/${attempts})`);
             }
-            if (media.length && (!expectVideo || media.some((m) => m.type === 'video'))) {
-                logger.info(`${logLabel}: ${name} resolved ${media.map((m) => m.type).join(',')} for ${url}`);
-                return { media, message: '' };
-            }
-            lastMessage = lastMessage || (expectVideo && media.length
-                ? 'Only the thumbnail image was found, no video. Try again later.'
-                : 'No media URLs in the response.');
-            logger.warn(`${logLabel}: ${name} returned no usable media for ${url}`);
-        } catch (err) {
-            lastMessage = err.message || 'Unknown error.';
-            logger.warn(`${logLabel}: ${name} failed — ${lastMessage}`);
         }
     }
-    return { media: [], message: lastMessage || 'Unknown error.' };
+    state.message = lastMessage || 'Unknown error.';
+}
+
+export async function resolveMediaCandidates(url, resolvers, logLabel) {
+    const state = {};
+    const candidates = [];
+    for await (const c of resolveMediaCandidateStream(url, resolvers, logLabel, state)) candidates.push(c);
+    return { candidates, message: state.message || 'Unknown error.' };
+}
+
+export async function resolveMediaList(url, resolvers, logLabel) {
+    const { candidates, message } = await resolveMediaCandidates(url, resolvers, logLabel);
+    return { media: candidates[0]?.media || [], message: candidates.length ? '' : message };
 }
 
 function formatInstaDownloadStatus(mediaList) {
@@ -232,45 +267,55 @@ async function handleMediaDownload(sock, chatId, args, quotedMessage, opts) {
     try {
         statusMsg = await safeSendMessage(sock, chatId, { text: statusText }, quotedMessage);
 
-        const { media: mediaList, message: resolveMessage } = await resolveMediaList(url, resolvers, logLabel);
+        // Walk resolver candidates lazily: only resolve the next source if
+        // every item from the current one failed to download/send.
+        const resolveState = {};
+        let total = 0;
+        let sentCount = 0;
+        let failedCount = 0;
+        let sawCandidate = false;
+        for await (const { name, media: mediaList } of resolveMediaCandidateStream(url, resolvers, logLabel, resolveState)) {
+            sawCandidate = true;
+            await safeDeleteChatMessage(sock, chatId, statusMsg);
+            statusMsg = await safeSendMessage(sock, chatId, { text: formatInstaDownloadStatus(mediaList) }, quotedMessage);
+            total = mediaList.length;
+            sentCount = 0;
+            failedCount = 0;
+            for (let i = 0; i < total; i++) {
+                const tmpPath = createMediaTempFile('twdl_');
+                try {
+                    await downloadMediaToFile(mediaList[i].url, tmpPath, { maxBytes: MAX_MEDIA_BYTES });
+                    const size = (await fsp.stat(tmpPath)).size;
+                    logger.info(`${logLabel}: downloaded item ${i + 1}/${total} via ${name} (${size} bytes)`);
+                    if (size <= MEDIA_AS_VIDEO_BYTES) {
+                        const buffer = await fsp.readFile(tmpPath);
+                        await sendDownloadedMedia(sock, chatId, buffer, null, i, fileNamePrefix, mediaList[i].gif === true);
+                    } else {
+                        await sendLargeMediaAsDocument(sock, chatId, tmpPath, quotedMessage, `${fileNamePrefix}_${i + 1}`);
+                    }
+                    sentCount++;
+                } catch (err) {
+                    failedCount++;
+                    logger.warn(`${logLabel} item ${i + 1}/${total} via ${name} failed: ${err.message}`);
+                } finally {
+                    await fsp.rm(tmpPath, { force: true }).catch(() => {});
+                }
+                await new Promise((r) => setTimeout(r, 1000));
+            }
+            if (sentCount) break;
+            logger.warn(`${logLabel}: all items via ${name} failed, trying next resolver`);
+        }
 
-        if (!mediaList.length) {
+        if (!sawCandidate) {
             await safeDeleteChatMessage(sock, chatId, statusMsg);
             statusMsg = null;
             await safeSendMessage(
                 sock,
                 chatId,
-                { text: `Could not fetch media. ${resolveMessage}` },
+                { text: `Could not fetch media. ${resolveState.message || 'Unknown error.'}` },
                 quotedMessage,
             );
             return;
-        }
-
-        await safeDeleteChatMessage(sock, chatId, statusMsg);
-        statusMsg = await safeSendMessage(sock, chatId, { text: formatInstaDownloadStatus(mediaList) }, quotedMessage);
-
-        const total = mediaList.length;
-        let sentCount = 0;
-        let failedCount = 0;
-        for (let i = 0; i < total; i++) {
-            const tmpPath = createMediaTempFile('twdl_');
-            try {
-                await downloadMediaToFile(mediaList[i].url, tmpPath, { maxBytes: MAX_MEDIA_BYTES });
-                const size = (await fsp.stat(tmpPath)).size;
-                if (size <= MEDIA_AS_VIDEO_BYTES) {
-                    const buffer = await fsp.readFile(tmpPath);
-                    await sendDownloadedMedia(sock, chatId, buffer, null, i, fileNamePrefix, mediaList[i].gif === true);
-                } else {
-                    await sendLargeMediaAsDocument(sock, chatId, tmpPath, quotedMessage, `${fileNamePrefix}_${i + 1}`);
-                }
-                sentCount++;
-            } catch (err) {
-                failedCount++;
-                logger.warn(`${logLabel} item ${i + 1}/${total} failed: ${err.message}`);
-            } finally {
-                await fsp.rm(tmpPath, { force: true }).catch(() => {});
-            }
-            await new Promise((r) => setTimeout(r, 1000));
         }
 
         await safeDeleteChatMessage(sock, chatId, statusMsg);

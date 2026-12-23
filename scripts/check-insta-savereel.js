@@ -61,5 +61,27 @@ const chained = await resolveMediaList(
 );
 assert.equal(chained.media[0]?.type, 'video', 'image-only result must fall through to the next resolver');
 
+// Regression (23 Dec 2026, same reel, retry): SaveReel answered
+// thumbnail-only on Koyeb, snapsave "resolved" a video with url="&dl=1",
+// and download died with "Invalid URL" -> "could not download any item".
+// Junk URLs must be dropped at resolve time so the chain falls through.
+const junkUrl = async () => [{ url: '&dl=1', type: 'video' }];
+junkUrl.resolverName = 'junk-url';
+const afterJunk = await resolveMediaList(
+    'https://www.instagram.com/reel/DTAnDyKjrPx/', [junkUrl, videoNext], 'InstaCheck',
+);
+assert.equal(afterJunk.media[0]?.url, 'https://example.com/v.mp4', 'junk &dl=1 URL must fall through');
+
+// Actual download-stage proof for the failing reel: first bytes of the
+// resolved video must arrive as MP4 (metadata only, body cancelled).
+const reelVideo = tracked.find((m) => m.type === 'video').url;
+const dl = await fetch(reelVideo, {
+    headers: { Range: 'bytes=0-1023' },
+    signal: AbortSignal.timeout(15_000),
+});
+assert.ok(dl.ok || dl.status === 206, `reel download must answer 200/206, got ${dl.status}`);
+assert.match(dl.headers.get('content-type') || '', /video\/mp4/, 'reel download must be MP4');
+await dl.body?.cancel().catch(() => {});
+
 console.log(`OK — SaveReel resolved the reel in ${(elapsed / 1000).toFixed(1)}s, video URL serves MP4, ?l=1 and image-only regressions pass.`);
 process.exit(0);
