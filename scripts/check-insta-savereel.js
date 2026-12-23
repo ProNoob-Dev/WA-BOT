@@ -92,9 +92,23 @@ await dl.body?.cancel().catch(() => {});
     const buf = Buffer.from(await (await fetch(reelVideo)).arrayBuffer());
     writeFileSync('/tmp/check-reel.mp4', buf);
     const out = await normalizeVideoAudio('/tmp/check-reel.mp4', 'InstaCheck');
+    assert.ok(out, 'reel with audio must normalize to a path, not null');
     const probe = execFileSync('ffprobe', ['-v','error','-select_streams','a','-show_entries','stream=codec_name,profile','-of','csv', out], {encoding:'utf8'});
     assert.match(probe, /aac,LC/, `audio must be AAC-LC after normalize, got ${probe.trim()}`);
     rmSync('/tmp/check-reel.mp4', {force:true}); rmSync(out, {force:true});
+}
+
+// Regression (23 Dec 2026, same reel, 11:46 IST retest): SaveReel on Koyeb
+// returned a video-only rendition — no audio stream at all — and /insta
+// sent it silent. normalizeVideoAudio must return null for a silent file
+// so the handler tries the next resolver before sending it.
+{
+    const { rmSync } = await import('fs');
+    const { execFileSync } = await import('child_process');
+    execFileSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=1', '-c:v', 'libx264', '/tmp/check-silent.mp4'], { stdio: 'ignore' });
+    const out = await normalizeVideoAudio('/tmp/check-silent.mp4', 'InstaCheck');
+    assert.equal(out, null, 'silent video must return null so the next resolver is tried');
+    rmSync('/tmp/check-silent.mp4', { force: true });
 }
 
 console.log(`OK — SaveReel resolved the reel in ${(elapsed / 1000).toFixed(1)}s, video URL serves MP4, ?l=1 and image-only regressions pass.`);

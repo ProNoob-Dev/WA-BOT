@@ -48,8 +48,11 @@ function resolveFfmpegPath() {
  * Instagram serves reel audio as HE-AAC (SBR, mp4a.40.5). The stream is
  * there and audible in players, but WhatsApp plays it silent. Transcode
  * only the audio to AAC-LC (video stream-copied) so WhatsApp keeps sound.
- * Videos already carrying AAC-LC, or with no audio at all, pass through.
- * Returns the path to send (original on any ffmpeg failure).
+ * Returns the path to send (original on any ffmpeg failure), or null when
+ * the file has no audio stream at all: resolvers sometimes hand back a
+ * video-only rendition of a reel that does have sound (23 Dec 2026,
+ * DTAnDyKjrPx via SaveReel on Koyeb), and the caller should try the next
+ * resolver before settling for the silent file.
  */
 export async function normalizeVideoAudio(filePath, logLabel = 'Insta') {
     const ffmpeg = await resolveFfmpegPath();
@@ -66,8 +69,8 @@ export async function normalizeVideoAudio(filePath, logLabel = 'Insta') {
     }
     const audioLine = probe.split('\n').find((l) => /Audio:/.test(l)) || '';
     if (!audioLine) {
-        logger.warn(`${logLabel}: no audio stream found in probe, sending original`);
-        return filePath;
+        logger.warn(`${logLabel}: no audio stream found in probe`);
+        return null;
     }
     // Always re-encode: renditions vary per resolver/IP, and an AAC-LC
     // label alone did not guarantee WhatsApp plays it (23 Dec reel).
@@ -351,6 +354,10 @@ async function handleMediaDownload(sock, chatId, args, quotedMessage, opts) {
         let sentCount = 0;
         let failedCount = 0;
         let sawCandidate = false;
+        // A lone video with no audio stream is held back while the next
+        // resolver gets a chance to return a rendition with sound. If no
+        // resolver does, this silent copy is sent rather than an error.
+        let silentFallback = null;
         for await (const { name, media: mediaList } of resolveMediaCandidateStream(url, resolvers, logLabel, resolveState)) {
             sawCandidate = true;
             await safeDeleteChatMessage(sock, chatId, statusMsg);
@@ -363,9 +370,18 @@ async function handleMediaDownload(sock, chatId, args, quotedMessage, opts) {
                 try {
                     await downloadMediaToFile(mediaList[i].url, tmpPath, { maxBytes: MAX_MEDIA_BYTES });
                     let sendPath = tmpPath;
-                    if (mediaList[i].type === 'video') sendPath = await normalizeVideoAudio(tmpPath, logLabel);
+                    let noAudio = false;
+                    if (mediaList[i].type === 'video') {
+                        sendPath = await normalizeVideoAudio(tmpPath, logLabel);
+                        if (!sendPath) { noAudio = true; sendPath = tmpPath; }
+                    }
                     const size = (await fsp.stat(sendPath)).size;
                     logger.info(`${logLabel}: downloaded item ${i + 1}/${total} via ${name} (${size} bytes)`);
+                    if (noAudio && total === 1 && !mediaList[i].gif && size <= MEDIA_AS_VIDEO_BYTES) {
+                        silentFallback ??= { buffer: await fsp.readFile(sendPath), index: i };
+                        logger.warn(`${logLabel}: video via ${name} has no audio, trying next resolver`);
+                        continue;
+                    }
                     if (size <= MEDIA_AS_VIDEO_BYTES) {
                         const buffer = await fsp.readFile(sendPath);
                         await sendDownloadedMedia(sock, chatId, buffer, null, i, fileNamePrefix, mediaList[i].gif === true);
@@ -400,6 +416,14 @@ async function handleMediaDownload(sock, chatId, args, quotedMessage, opts) {
 
         await safeDeleteChatMessage(sock, chatId, statusMsg);
         statusMsg = null;
+
+        if (!sentCount && silentFallback) {
+            logger.warn(`${logLabel}: no resolver returned audio, sending silent copy`);
+            await sendDownloadedMedia(sock, chatId, silentFallback.buffer, null, silentFallback.index, fileNamePrefix, false);
+            sentCount = 1;
+            total = 1;
+            failedCount = 0;
+        }
 
         if (!sentCount) {
             await safeSendMessage(
