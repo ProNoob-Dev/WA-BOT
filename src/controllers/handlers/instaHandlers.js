@@ -52,8 +52,11 @@ export { snapsaveResolver };
  * SaveReel's signed /api/dl proxy, so the media download step works unchanged.
  */
 async function savereelResolver(url) {
+    // Tracking params (?l=1, ?igsh=…) make SaveReel return only the reel
+    // thumbnail image instead of the video — send it the clean URL.
+    const cleanUrl = url.split(/[?#]/)[0];
     const form = new FormData();
-    form.set('q', url);
+    form.set('q', cleanUrl);
     const response = await fetch(`${SAVEREEL_URL}/api/search`, {
         method: 'POST',
         body: form,
@@ -77,7 +80,11 @@ async function twitterApiResolver(url) {
 }
 twitterApiResolver.resolverName = 'fxtwitter';
 
-async function resolveMediaList(url, resolvers, logLabel) {
+export async function resolveMediaList(url, resolvers, logLabel) {
+    // A reel/TV link must yield a video. A resolver answering with only the
+    // thumbnail image (SaveReel does this for some reels) is a miss, not a
+    // result — fall through to the next resolver instead of sending the image.
+    const expectVideo = /instagram\.com\/(reel|reels|tv)\//i.test(url);
     let lastMessage = '';
     for (const resolver of resolvers) {
         const name = resolver.resolverName || 'resolver';
@@ -91,10 +98,13 @@ async function resolveMediaList(url, resolvers, logLabel) {
                 seen.add(m.url);
                 media.push(m);
             }
-            if (media.length) {
+            if (media.length && (!expectVideo || media.some((m) => m.type === 'video'))) {
+                logger.info(`${logLabel}: ${name} resolved ${media.map((m) => m.type).join(',')} for ${url}`);
                 return { media, message: '' };
             }
-            lastMessage = lastMessage || 'No media URLs in the response.';
+            lastMessage = lastMessage || (expectVideo && media.length
+                ? 'Only the thumbnail image was found, no video. Try again later.'
+                : 'No media URLs in the response.');
             logger.warn(`${logLabel}: ${name} returned no usable media for ${url}`);
         } catch (err) {
             lastMessage = err.message || 'Unknown error.';

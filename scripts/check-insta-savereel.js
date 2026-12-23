@@ -19,7 +19,7 @@
  * Run: node scripts/check-insta-savereel.js
  */
 import assert from 'node:assert/strict';
-import { savereelResolver } from '../src/controllers/handlers/instaHandlers.js';
+import { savereelResolver, resolveMediaList } from '../src/controllers/handlers/instaHandlers.js';
 
 const REEL_URL = 'https://www.instagram.com/reel/Dgg-Bvqy00o/?avpt=dmM4MTc1N3BlYWUz';
 
@@ -45,5 +45,21 @@ assert.ok(res.ok || res.status === 206, `media URL must answer 200/206, got ${re
 assert.match(res.headers.get('content-type') || '', /video\/mp4/, 'media must be an MP4');
 await res.body?.cancel().catch(() => {});
 
-console.log(`OK — SaveReel resolved the reel in ${(elapsed / 1000).toFixed(1)}s, video URL serves MP4.`);
+// Regression (23 Dec 2026, reel DTAnDyKjrPx): a ?l=1 tracking param made
+// SaveReel return only the thumbnail image, and /insta sent that image.
+// The resolver must strip params, and the chain must reject image-only
+// results for reel links and fall through to the next resolver.
+const tracked = await savereelResolver('https://www.instagram.com/reel/DTAnDyKjrPx/?l=1');
+assert.ok(tracked.some((m) => m.type === 'video'), '?l=1 reel must resolve to a video, not the thumbnail');
+
+const imageOnly = async () => [{ url: 'https://example.com/thumb.jpg', type: 'image' }];
+imageOnly.resolverName = 'image-only';
+const videoNext = async () => [{ url: 'https://example.com/v.mp4', type: 'video' }];
+videoNext.resolverName = 'video-next';
+const chained = await resolveMediaList(
+    'https://www.instagram.com/reel/DTAnDyKjrPx/', [imageOnly, videoNext], 'InstaCheck',
+);
+assert.equal(chained.media[0]?.type, 'video', 'image-only result must fall through to the next resolver');
+
+console.log(`OK — SaveReel resolved the reel in ${(elapsed / 1000).toFixed(1)}s, video URL serves MP4, ?l=1 and image-only regressions pass.`);
 process.exit(0);
