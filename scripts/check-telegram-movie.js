@@ -30,6 +30,7 @@ const {
     extractLinks,
     extractUrlsFromMessage,
     isLimitReply,
+    floodWaitSeconds,
     mediaEntries,
     mergeEntries,
     pickOnePerQuality,
@@ -401,6 +402,25 @@ assert.ok(
 );
 const allLinks = fallbackResult.files.flatMap((f) => f.links);
 assert.strictEqual(new Set(allLinks).size, allLinks.length, 'no link may be sent twice');
+
+// Telegram FLOOD_WAIT on forwarding is account-level: one error must stop
+// every other bot and file (not 6 bots x N files of doomed retries), and
+// each entry must carry the wait so the reply can say when to retry.
+assert.strictEqual(floodWaitSeconds(new Error('A wait of 1744 seconds is required (caused by messages.ForwardMessages)')), 1744);
+assert.strictEqual(floodWaitSeconds(Object.assign(new Error('FLOOD_WAIT'), { seconds: 90 })), 90);
+assert.strictEqual(floodWaitSeconds(new Error('CHANNEL_PRIVATE')), 0);
+const floodClient = fakeClient({ searchMessages: searchMsgs });
+let floodAttempts = 0;
+floodClient.forwardMessages = async () => {
+    floodAttempts += 1;
+    throw new Error('A wait of 1744 seconds is required (caused by messages.ForwardMessages)');
+};
+const floodService = new TelegramMovieService({ createClient: () => floodClient });
+const floodResult = await floodService.searchWithLinks('Hanuman');
+assert.strictEqual(floodAttempts, 1, 'flood wait must stop all further forwards');
+assert.ok(floodResult.files.length > 1, 'flood test needs multiple files');
+assert.ok(floodResult.files.every((f) => !f.links.length && f.floodWaitSeconds > 1700),
+    'every file must report the flood wait');
 
 // Quality is matched in memory: the search runs on the title, so the
 // wanted quality is picked from what came back.

@@ -63,6 +63,18 @@ export function isLimitReply(text) {
     return LIMIT_RE.test(String(text || ''));
 }
 
+/**
+ * Seconds left on a Telegram FLOOD_WAIT, or 0 when the error is not one.
+ * This is an account-level pause on forwarding — every link bot will fail
+ * the same way until it expires, so callers must stop, not try the next bot.
+ */
+export function floodWaitSeconds(err) {
+    const secs = Number(err?.seconds);
+    if (Number.isFinite(secs) && secs > 0) return Math.ceil(secs);
+    const m = String(err?.message || err || '').match(/wait of (\d+) seconds|FLOOD_WAIT_(\d+)/i);
+    return m ? Number(m[1] || m[2]) : 0;
+}
+
 export function extractLinks(text) {
     const seen = new Set();
     const out = [];
@@ -257,6 +269,7 @@ export class TelegramMovieService {
         this._me = null;
         this._login = null;
         this._limitedUntil = new Map();
+        this._floodUntil = 0;
     }
 
     get channelId() {
@@ -525,6 +538,8 @@ export class TelegramMovieService {
      * it is throttling is skipped for a minute. Returns { links, bot }.
      */
     async linksForFile(file, channelEntity = null) {
+        const floodLeft = Math.ceil((this._floodUntil - Date.now()) / 1000);
+        if (floodLeft > 0) return { links: [], bot: null, floodWaitSeconds: floodLeft };
         const client = await this.ensureClient();
         const channel = channelEntity || await this._resolveChannel(client);
         for (const botName of this.linkBots) {
@@ -556,6 +571,14 @@ export class TelegramMovieService {
                 }
                 logger.warn(`tgmovie: no links back from @${botName} for ${file.fileName} after ${PER_BOT_WAIT_MS / 1000}s — trying the next bot`);
             } catch (err) {
+                const flood = floodWaitSeconds(err);
+                if (flood) {
+                    // Account-level pause: the other bots and files would
+                    // fail identically. Stop now and remember until when.
+                    this._floodUntil = Date.now() + flood * 1000;
+                    logger.warn(`tgmovie: Telegram flood wait ${flood}s on forwarding — pausing link fetches, not trying other bots/files`);
+                    return { links: [], bot: null, floodWaitSeconds: flood };
+                }
                 logger.warn(`tgmovie: @${botName} failed for ${file.fileName}: ${err?.message || err}`);
             }
         }
@@ -605,10 +628,10 @@ export class TelegramMovieService {
         const results = [];
         for (const [index, file] of files.entries()) {
             logger.info(`tgmovie: fetching links for file ${index + 1}/${files.length}: ${file.fileName}`);
-            let entry = { file, links: [], bot: null };
+            let entry = { file, links: [], bot: null, floodWaitSeconds: 0 };
             try {
-                const { links, bot } = await this.linksForFile(file, file.channelEntity || channel);
-                entry = { file, links, bot };
+                const { links, bot, floodWaitSeconds: flood } = await this.linksForFile(file, file.channelEntity || channel);
+                entry = { file, links, bot, floodWaitSeconds: flood || 0 };
             } catch (err) {
                 logger.warn(`Link bot forward failed for ${file.fileName}: ${err?.message || err}`);
             }

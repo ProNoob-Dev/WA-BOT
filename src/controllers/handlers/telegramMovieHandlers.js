@@ -112,10 +112,12 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
     let result;
     let sentCount = 0;
     let withLinks = 0;
+    let floodMinutes = 0;
     try {
-        result = await service.searchWithLinks(query, async ({ file, links, bot }, _index, total) => {
+        result = await service.searchWithLinks(query, async ({ file, links, bot, floodWaitSeconds }, _index, total) => {
             sentCount += 1;
             if (links.length) withLinks += 1;
+            if (floodWaitSeconds) floodMinutes = Math.max(1, Math.ceil(floodWaitSeconds / 60));
             messageText += `\n\n📁 *${file.fileName}*`;
             const audio = audioOf([file.fileName, file.caption].filter(Boolean).join(' '));
             if (audio) messageText += `\n🎧 ${audio}`;
@@ -123,6 +125,8 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
             if (size) messageText += `\n💾 ${size}`;
             if (links.length) {
                 messageText += `\n${links.map((u) => `🔗 ${u}`).join('\n')}`;
+            } else if (floodWaitSeconds) {
+                messageText += `\n_Telegram has paused forwards on the account — try again in about ${floodMinutes} min._`;
             } else messageText += '\n_No link back yet — every link bot was busy or silent. Try again in a bit._';
             await refresh();
         }, async (total, info) => {
@@ -147,6 +151,7 @@ export async function handleTgMovie(sock, chatId, senderJid, args, ctx, original
         return;
     }
     if (withLinks === result.files.length) messageText += '\n\n✅ Sent all links.';
+    else if (floodMinutes) messageText += `\n\n⚠️ Sent ${withLinks} of ${result.files.length} links — Telegram paused forwards on the account. Try again in about ${floodMinutes} min.`;
     else messageText += `\n\n⚠️ Sent ${withLinks} of ${result.files.length} links — the rest had no link yet. Try again in a bit.`;
     // A search that returned files counts against the daily limit.
     if (mc && limitPhone && !unlimited) {
