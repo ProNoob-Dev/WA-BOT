@@ -33,6 +33,7 @@ const {
     extractLinks,
     extractUrlsFromMessage,
     isLimitReply,
+    isDeadLink,
     floodWaitSeconds,
     mediaEntries,
     mergeEntries,
@@ -47,6 +48,10 @@ const {
     handleTgMovie,
     handlePendingTelegramInput,
 } = await import('../src/controllers/handlers/telegramMovieHandlers.js');
+
+// Link validation HEAD-checks every link before caching/sending. Stub the
+// network: every link is alive unless a test below overrides this.
+globalThis.fetch = async () => ({ status: 200 });
 
 const msg = (id, documentId, caption, fileName) => ({
     id,
@@ -452,6 +457,7 @@ const fakeDb = {
         async createIndex() {},
         async findOne(q) { return linkDocs.get(q.document_id) || null; },
         async updateOne(q, update) { linkDocs.set(q.document_id, { ...update.$set }); },
+        async deleteOne(q) { linkDocs.delete(q.document_id); },
     }),
 };
 await cacheService.init(fakeDb);
@@ -461,6 +467,63 @@ await restartedService.init(fakeDb);
 const persisted = await restartedService._cachedLinks({ documentId: 'persist-1' });
 assert.deepStrictEqual(persisted.links, ['https://public.example.com/dl/persist'],
     'links must survive a restart via Mongo');
+
+// Dead-link validation: only a definite 404/410 or a past exp= counts.
+// 403/timeout/network errors keep the link (CDNs often refuse HEAD).
+assert.strictEqual(await isDeadLink('https://x.example/dl/1', async () => ({ status: 404 })), true);
+assert.strictEqual(await isDeadLink('https://x.example/dl/1', async () => ({ status: 410 })), true);
+assert.strictEqual(await isDeadLink('https://x.example/dl/1', async () => ({ status: 200 })), false);
+assert.strictEqual(await isDeadLink('https://x.example/dl/1', async () => ({ status: 403 })), false);
+assert.strictEqual(await isDeadLink('https://x.example/dl/1', async () => { throw new Error('timeout'); }), false);
+let expFetched = false;
+assert.strictEqual(
+    await isDeadLink(`https://x.example/d/1?exp=${Math.floor(Date.now() / 1000) - 60}`, async () => { expFetched = true; return { status: 200 }; }),
+    true, 'a past exp= is dead without any request');
+assert.strictEqual(expFetched, false, 'expired link must not even be fetched');
+assert.strictEqual(
+    await isDeadLink(`https://x.example/d/1?exp=${Math.floor(Date.now() / 1000) + 3600}`, async () => ({ status: 200 })),
+    false, 'a future exp= with a live HEAD is alive');
+
+// A bot that hands back a dead link (cinebox 404) falls through to the
+// next bot, and the dead link is never cached.
+globalThis.fetch = async (url) => ({ status: String(url).includes('/dead') ? 404 : 200 });
+const deadFirstClient = fakeClient({
+    searchMessages: [msg(1, 601, 'King 2026 1080p', 'King.2026.1080p.mkv')],
+    botReplies: {
+        FileToLinkNTXBot: () => [linkReply('https://gateway.example.com/d/dead')],
+        PublicDirectFileToLinkBot: () => [linkReply('https://public.example.com/dl/alive')],
+    },
+});
+const deadFirstService = new TelegramMovieService({ createClient: () => deadFirstClient });
+const deadFirst = await deadFirstService.searchWithLinks('King 2026 1080p');
+assert.deepStrictEqual(deadFirst.files[0].links, ['https://public.example.com/dl/alive'],
+    'a dead link from the first bot must fall through to the next bot');
+assert.strictEqual(deadFirst.files[0].bot, 'PublicDirectFileToLinkBot');
+assert.strictEqual(deadFirstClient.calls.forwards.length, 2, 'dead link costs one extra forward, not a dead reply');
+const deadCached = await deadFirstService._cachedLinks({ documentId: '601' });
+assert.deepStrictEqual(deadCached.links, ['https://public.example.com/dl/alive'],
+    'the alive link is cached, the dead one never was');
+
+// A cached link that has since died is evicted (memory + Mongo) and the
+// file is refetched instead of serving the 404 again.
+const staleCacheClient = fakeClient({
+    searchMessages: [msg(1, 602, 'King 2026 1080p', 'King.2026.1080p.mkv')],
+    botReplies: { FileToLinkNTXBot: () => [linkReply('https://public.example.com/dl/fresh')] },
+});
+const staleCacheService = new TelegramMovieService({ createClient: () => staleCacheClient });
+await staleCacheService.init(fakeDb);
+await staleCacheService._storeLinks(
+    { documentId: '602', fileName: 'King.2026.1080p.mkv' },
+    ['https://gateway.example.com/d/dead'], 'cinebox_node1_2gv6_bot');
+// Age the validation stamp so the next serve re-checks the link.
+staleCacheService._linkCache.get('602').checkedAt = 0;
+const refetched = await staleCacheService.searchWithLinks('King 2026 1080p');
+assert.deepStrictEqual(refetched.files[0].links, ['https://public.example.com/dl/fresh'],
+    'a dead cached link must be evicted and refetched, not served');
+assert.strictEqual(staleCacheClient.calls.forwards.length, 1, 'eviction must trigger exactly one refetch forward');
+assert.deepStrictEqual(linkDocs.get('602').links, ['https://public.example.com/dl/fresh'],
+    'Mongo cache must hold the fresh link after eviction');
+globalThis.fetch = async () => ({ status: 200 });
 
 // Pacing + queue: concurrent fetches serialise and forwards keep the
 // minimum gap, so two searches at once cannot burst.

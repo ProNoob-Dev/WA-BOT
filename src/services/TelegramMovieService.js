@@ -35,6 +35,15 @@
  * — cached links even answer during a flood pause. Uncached files go
  * through one global queue (concurrent searches cannot burst together)
  * with a minimum gap between every forward, bot fallbacks included.
+ *
+ * Link validity (25 Dec 2026: a cinebox gateway link 404'd "not in the
+ * index", and its exp= was only ~24h out while the cache holds 30 days):
+ * a link is HEAD-checked before it is cached/sent and again before a
+ * cached copy is served (at most once per 15 min per file). A definite
+ * 404/410 — or an exp= already past — evicts the cache entry and the
+ * file falls through to the next link bot instead of sending a dead link.
+ * Anything else (403, timeout, network error) keeps the link: many CDNs
+ * refuse HEAD while the download itself works.
  */
 import { TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
@@ -52,6 +61,10 @@ const LIMIT_COOLDOWN_MS = 120_000;
 /** How long a fetched link is reused before the file is forwarded again. */
 const LINK_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LIMIT_RE = /limit|flood|too many|try again later|per minute|rate limit|slow down|only \d+ links?|links?\s*\/\s*min/i;
+/** HEAD-check budget for one link; a slow host must not stall a search. */
+const LINK_CHECK_TIMEOUT_MS = 5_000;
+/** A cached link validated this recently is served without re-checking. */
+const LINK_RECHECK_MS = 15 * 60_000;
 /** A quality token — a search query must carry one, for movies and series alike. */
 export const QUALITY_RE = /\b(2160p|1440p|1080p|720p|480p|360p|4k)\b/i;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -82,6 +95,32 @@ export function floodWaitSeconds(err) {
     if (Number.isFinite(secs) && secs > 0) return Math.ceil(secs);
     const m = String(err?.message || err || '').match(/wait of (\d+) seconds|FLOOD_WAIT_(\d+)/i);
     return m ? Number(m[1] || m[2]) : 0;
+}
+
+/**
+ * True only when a link is definitely dead: its exp= (unix seconds, as
+ * cinebox gateway links carry) is already past, or a HEAD request —
+ * redirects followed, no body fetched — answers 404/410. Every other
+ * outcome (200, 403, 405, timeout, network error) is "not proven dead"
+ * and the link is kept.
+ */
+export async function isDeadLink(url, fetchImpl = globalThis.fetch) {
+    try {
+        const exp = Number(new URL(url).searchParams.get('exp'));
+        if (Number.isFinite(exp) && exp > 0 && exp * 1000 <= Date.now()) return true;
+    } catch {
+        return false;
+    }
+    try {
+        const res = await fetchImpl(url, {
+            method: 'HEAD',
+            redirect: 'follow',
+            signal: AbortSignal.timeout(LINK_CHECK_TIMEOUT_MS),
+        });
+        return res?.status === 404 || res?.status === 410;
+    } catch {
+        return false;
+    }
 }
 
 export function extractLinks(text) {
@@ -299,33 +338,57 @@ export class TelegramMovieService {
         }
     }
 
+    /** Drop a file's cached links everywhere (dead link found). */
+    async _evictLinks(key) {
+        this._linkCache.delete(key);
+        if (!this._linkCollection) return;
+        try {
+            await this._linkCollection.deleteOne({ document_id: key });
+        } catch (err) {
+            logger.warn(`tgmovie: link cache evict failed: ${err?.message || err}`);
+        }
+    }
+
     /** Cached links for a file, or null. Keyed by document id — the same
-     * file in either channel (or reposted) reuses its link. */
+     * file in either channel (or reposted) reuses its link. A cached link
+     * is re-validated before serving (at most once per LINK_RECHECK_MS);
+     * a dead one is evicted so the file is fetched fresh from a link bot. */
     async _cachedLinks(file) {
         const key = file?.documentId ? String(file.documentId) : null;
         if (!key) return null;
         const fresh = (at) => Date.now() - at < this._linkCacheTtlMs;
-        const mem = this._linkCache.get(key);
-        if (mem?.links?.length && fresh(mem.at)) return { links: mem.links, bot: mem.bot, cached: true };
-        if (this._linkCollection) {
-            try {
-                const doc = await this._linkCollection.findOne({ document_id: key });
-                const at = doc?.updated_at ? new Date(doc.updated_at).getTime() : 0;
-                if (doc?.links?.length && fresh(at)) {
-                    this._linkCache.set(key, { links: doc.links, bot: doc.bot || null, at });
-                    return { links: doc.links, bot: doc.bot || null, cached: true };
+        let entry = this._linkCache.get(key);
+        if (!(entry?.links?.length && fresh(entry.at))) {
+            entry = null;
+            if (this._linkCollection) {
+                try {
+                    const doc = await this._linkCollection.findOne({ document_id: key });
+                    const at = doc?.updated_at ? new Date(doc.updated_at).getTime() : 0;
+                    if (doc?.links?.length && fresh(at)) {
+                        entry = { links: doc.links, bot: doc.bot || null, at, checkedAt: 0 };
+                        this._linkCache.set(key, entry);
+                    }
+                } catch (err) {
+                    logger.warn(`tgmovie: link cache read failed: ${err?.message || err}`);
                 }
-            } catch (err) {
-                logger.warn(`tgmovie: link cache read failed: ${err?.message || err}`);
             }
         }
-        return null;
+        if (!entry) return null;
+        if (Date.now() - (entry.checkedAt || 0) >= LINK_RECHECK_MS
+            && await isDeadLink(entry.links[0])) {
+            logger.warn(`tgmovie: cached link for ${file.fileName || key} is dead — evicting, will refetch`);
+            await this._evictLinks(key);
+            return null;
+        }
+        entry.checkedAt = Date.now();
+        return { links: entry.links, bot: entry.bot, cached: true };
     }
 
     async _storeLinks(file, links, bot) {
         const key = file?.documentId ? String(file.documentId) : null;
         if (!key || !links?.length) return;
-        this._linkCache.set(key, { links, bot, at: Date.now() });
+        // Just validated by the caller — don't re-check it straight away.
+        this._linkCache.set(key, { links, bot, at: Date.now(), checkedAt: Date.now() });
         if (!this._linkCollection) return;
         try {
             await this._linkCollection.updateOne(
@@ -656,6 +719,12 @@ export class TelegramMovieService {
                 logger.info(`tgmovie: forwarded ${file.fileName} to @${botName} (after ${lastId}), waiting for links`);
                 const { links, limited } = await this._waitForLinks(bot, botName, before, lastId);
                 if (links.length) {
+                    // Never cache or send a link that is already dead
+                    // (cinebox 404 "not in the index") — next bot instead.
+                    if (await isDeadLink(links[0])) {
+                        logger.warn(`tgmovie: @${botName} gave a dead link for ${file.fileName} — trying the next bot`);
+                        continue;
+                    }
                     await this._storeLinks(file, links, botName);
                     return { links, bot: botName };
                 }
