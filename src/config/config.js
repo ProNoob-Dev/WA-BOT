@@ -67,6 +67,11 @@ export const config = {
     TG_LINK_BOTS: process.env.TG_LINK_BOTS?.trim() || 'cinebox_node1_2gv6_bot,reaperfiletolinkbot,FileToLinkNTXBot,PublicDirectFileToLinkBot,FileToLinkV5Bot,HyperLinkGenXBot',
     /** Phone number the Telegram login code goes to (owner's). */
     TG_LOGIN_PHONE: process.env.TG_LOGIN_PHONE?.trim() || '+918830285258',
+    /** Min gap between /tgmovie forwards to link bots — pacing so a burst
+     * of files (or bot fallbacks) does not trip Telegram's flood wait. */
+    TG_FORWARD_GAP_MS: Number.isFinite(parseInt(process.env.TG_FORWARD_GAP_MS, 10))
+        ? Math.max(0, parseInt(process.env.TG_FORWARD_GAP_MS, 10))
+        : 3000,
     /** Global concurrent /movie searches (1–6). */
     MOVIE_SEARCH_MAX: Math.max(1, Math.min(6, parseInt(process.env.MOVIE_SEARCH_MAX, 10) || 4)),
     /** Redis URL enables BullMQ job driver (Phase 3). */

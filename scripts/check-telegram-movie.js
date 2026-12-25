@@ -24,6 +24,9 @@ process.env.TG_API_HASH = 'test-hash-for-checks';
 // Pin the link-bot order the mocks below were written against, so a
 // production order change in config.js does not break this check.
 process.env.TG_LINK_BOTS = 'FileToLinkNTXBot,PublicDirectFileToLinkBot,cinebox_node1_2gv6_bot,reaperfiletolinkbot,FileToLinkV5Bot,HyperLinkGenXBot';
+// Forward pacing is tested explicitly below with its own gap; the rest of
+// the suite must not sleep 3s between every fake forward.
+process.env.TG_FORWARD_GAP_MS = '0';
 
 const {
     TelegramMovieService,
@@ -421,6 +424,58 @@ assert.strictEqual(floodAttempts, 1, 'flood wait must stop all further forwards'
 assert.ok(floodResult.files.length > 1, 'flood test needs multiple files');
 assert.ok(floodResult.files.every((f) => !f.links.length && f.floodWaitSeconds > 1700),
     'every file must report the flood wait');
+
+// Link cache: a repeat search forwards nothing — the links come back from
+// cache, and they keep answering even while a flood pause is active.
+const cacheClient = fakeClient({ searchMessages: searchMsgs });
+const cacheService = new TelegramMovieService({ createClient: () => cacheClient });
+instantLinks(cacheService);
+await cacheService.searchWithLinks('Hanuman');
+const forwardsAfterFirst = cacheClient.calls.forwards.length;
+assert.ok(forwardsAfterFirst > 0, 'first search must forward');
+const cachedResult = await cacheService.searchWithLinks('Hanuman');
+assert.strictEqual(cacheClient.calls.forwards.length, forwardsAfterFirst,
+    'repeat search must not forward again');
+assert.ok(cachedResult.files.every((f) => f.links.length), 'cached search must return links');
+cacheService._floodUntil = Date.now() + 1744_000;
+const cachedDuringFlood = await cacheService.searchWithLinks('Hanuman');
+assert.ok(cachedDuringFlood.files.every((f) => f.links.length && !f.floodWaitSeconds),
+    'cached links must answer during a flood pause');
+assert.strictEqual(cacheClient.calls.forwards.length, forwardsAfterFirst,
+    'no forward may be attempted for cached files during a flood pause');
+
+// Persistent cache: a fresh service (restart) reads links from Mongo and
+// forwards nothing.
+const linkDocs = new Map();
+const fakeDb = {
+    collection: () => ({
+        async createIndex() {},
+        async findOne(q) { return linkDocs.get(q.document_id) || null; },
+        async updateOne(q, update) { linkDocs.set(q.document_id, { ...update.$set }); },
+    }),
+};
+await cacheService.init(fakeDb);
+await cacheService._storeLinks({ documentId: 'persist-1', fileName: 'x.mkv' }, ['https://public.example.com/dl/persist'], 'bot');
+const restartedService = new TelegramMovieService({ createClient: () => cacheClient });
+await restartedService.init(fakeDb);
+const persisted = await restartedService._cachedLinks({ documentId: 'persist-1' });
+assert.deepStrictEqual(persisted.links, ['https://public.example.com/dl/persist'],
+    'links must survive a restart via Mongo');
+
+// Pacing + queue: concurrent fetches serialise and forwards keep the
+// minimum gap, so two searches at once cannot burst.
+const paceClient = fakeClient({ searchMessages: searchMsgs });
+const paceService = new TelegramMovieService({ createClient: () => paceClient, forwardGapMs: 200 });
+instantLinks(paceService);
+const paceStart = Date.now();
+await Promise.all([
+    paceService.linksForFile({ messageId: 1, documentId: 'pace-1', fileName: 'a.mkv' }, { __entity: 'chan' }),
+    paceService.linksForFile({ messageId: 2, documentId: 'pace-2', fileName: 'b.mkv' }, { __entity: 'chan' }),
+    paceService.linksForFile({ messageId: 3, documentId: 'pace-3', fileName: 'c.mkv' }, { __entity: 'chan' }),
+]);
+assert.strictEqual(paceClient.calls.forwards.length, 3, 'each uncached file forwards once');
+assert.ok(Date.now() - paceStart >= 400,
+    'three forwards with a 200ms gap must span at least two gaps');
 
 // Quality is matched in memory: the search runs on the title, so the
 // wanted quality is picked from what came back.

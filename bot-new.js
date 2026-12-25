@@ -275,6 +275,7 @@ class WhatsAppCourseBot {
 
             // Telegram movie search — lazy gramJS user client (logs in via /tglink).
             this.telegramMovieService = new TelegramMovieService();
+            await this.telegramMovieService.init(mongoDb); // persistent link cache
 
             // Self-ping: hit our own public URL so free-tier hosts (Koyeb/Render)
             // see inbound traffic and never scale the instance to zero.

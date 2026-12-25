@@ -27,6 +27,14 @@
  * the file is tried on the next bot in TG_LINK_BOTS instead. Results stream
  * out per file as they arrive — the caller is not kept waiting for the
  * slowest file.
+ *
+ * Flood-wait defence (25 Dec 2026: 7 files, 0 links — Telegram paused
+ * forwarding on the account for 29 min): forwards are the scarce resource,
+ * so spend as few as possible. A link once fetched is cached by document
+ * id (Mongo `tg_movie_links`, 30 days) and repeat searches forward nothing
+ * — cached links even answer during a flood pause. Uncached files go
+ * through one global queue (concurrent searches cannot burst together)
+ * with a minimum gap between every forward, bot fallbacks included.
  */
 import { TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
@@ -41,7 +49,8 @@ const TG_PROFILE_RE = /^https?:\/\/(?:t\.me|telegram\.me)\/[A-Za-z0-9_]+\/?$/i;
 const LINK_POLL_MS = 3_000;
 const PER_BOT_WAIT_MS = 60_000;
 const LIMIT_COOLDOWN_MS = 120_000;
-const FORWARD_GAP_MS = 1_000;
+/** How long a fetched link is reused before the file is forwarded again. */
+const LINK_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LIMIT_RE = /limit|flood|too many|try again later|per minute|rate limit|slow down|only \d+ links?|links?\s*\/\s*min/i;
 /** A quality token — a search query must carry one, for movies and series alike. */
 export const QUALITY_RE = /\b(2160p|1440p|1080p|720p|480p|360p|4k)\b/i;
@@ -263,13 +272,77 @@ function createGramClient(session, apiId, apiHash) {
 }
 
 export class TelegramMovieService {
-    constructor({ createClient = createGramClient } = {}) {
+    constructor({ createClient = createGramClient, forwardGapMs = null, linkCacheTtlMs = LINK_CACHE_TTL_MS } = {}) {
         this._createClient = createClient;
         this._client = null;
         this._me = null;
         this._login = null;
         this._limitedUntil = new Map();
         this._floodUntil = 0;
+        this._forwardGapMs = forwardGapMs ?? config.TG_FORWARD_GAP_MS ?? 3000;
+        this._linkCacheTtlMs = linkCacheTtlMs;
+        this._linkCache = new Map(); // documentId -> { links, bot, at }
+        this._linkCollection = null;
+        this._queue = Promise.resolve(); // serialises link fetches account-wide
+        this._lastForwardAt = 0;
+    }
+
+    /** Persistent link cache (optional — in-memory cache works without it). */
+    async init(mongoDb) {
+        if (!mongoDb) return;
+        try {
+            this._linkCollection = mongoDb.collection('tg_movie_links');
+            await this._linkCollection.createIndex({ document_id: 1 }, { unique: true, name: 'tg_movie_links_doc' });
+        } catch (err) {
+            logger.warn(`tgmovie: link cache init failed, memory-only cache: ${err?.message || err}`);
+            this._linkCollection = null;
+        }
+    }
+
+    /** Cached links for a file, or null. Keyed by document id — the same
+     * file in either channel (or reposted) reuses its link. */
+    async _cachedLinks(file) {
+        const key = file?.documentId ? String(file.documentId) : null;
+        if (!key) return null;
+        const fresh = (at) => Date.now() - at < this._linkCacheTtlMs;
+        const mem = this._linkCache.get(key);
+        if (mem?.links?.length && fresh(mem.at)) return { links: mem.links, bot: mem.bot, cached: true };
+        if (this._linkCollection) {
+            try {
+                const doc = await this._linkCollection.findOne({ document_id: key });
+                const at = doc?.updated_at ? new Date(doc.updated_at).getTime() : 0;
+                if (doc?.links?.length && fresh(at)) {
+                    this._linkCache.set(key, { links: doc.links, bot: doc.bot || null, at });
+                    return { links: doc.links, bot: doc.bot || null, cached: true };
+                }
+            } catch (err) {
+                logger.warn(`tgmovie: link cache read failed: ${err?.message || err}`);
+            }
+        }
+        return null;
+    }
+
+    async _storeLinks(file, links, bot) {
+        const key = file?.documentId ? String(file.documentId) : null;
+        if (!key || !links?.length) return;
+        this._linkCache.set(key, { links, bot, at: Date.now() });
+        if (!this._linkCollection) return;
+        try {
+            await this._linkCollection.updateOne(
+                { document_id: key },
+                { $set: { document_id: key, links, bot, file_name: file.fileName || '', updated_at: new Date() } },
+                { upsert: true },
+            );
+        } catch (err) {
+            logger.warn(`tgmovie: link cache write failed: ${err?.message || err}`);
+        }
+    }
+
+    /** Wait out the minimum gap since the last forward, then stamp this one. */
+    async _paceForward() {
+        const wait = this._lastForwardAt + this._forwardGapMs - Date.now();
+        if (wait > 0) await sleep(wait);
+        this._lastForwardAt = Date.now();
     }
 
     get channelId() {
@@ -533,11 +606,28 @@ export class TelegramMovieService {
     }
 
     /**
+     * Links for one file: cache first (answers even during a flood pause),
+     * otherwise queue behind any other search's fetch so forwards from
+     * concurrent searches never burst together.
+     */
+    async linksForFile(file, channelEntity = null) {
+        const cached = await this._cachedLinks(file);
+        if (cached) return cached;
+        const run = this._queue.then(() => this._fetchLinks(file, channelEntity));
+        // Keep the chain alive whatever this fetch does.
+        this._queue = run.catch(() => {});
+        return run;
+    }
+
+    /**
      * Forward one channel file to a link bot and wait for its reply links.
      * Tries each configured bot in order until one answers; a bot that says
      * it is throttling is skipped for a minute. Returns { links, bot }.
      */
-    async linksForFile(file, channelEntity = null) {
+    async _fetchLinks(file, channelEntity = null) {
+        // Another queued search may have fetched this file while we waited.
+        const cached = await this._cachedLinks(file);
+        if (cached) return cached;
         const floodLeft = Math.ceil((this._floodUntil - Date.now()) / 1000);
         if (floodLeft > 0) return { links: [], bot: null, floodWaitSeconds: floodLeft };
         const client = await this.ensureClient();
@@ -557,6 +647,7 @@ export class TelegramMovieService {
                 } catch {
                     lastId = 0;
                 }
+                await this._paceForward();
                 await withTimeout(
                     client.forwardMessages(bot, { messages: [file.messageId], fromPeer: channel }),
                     15_000,
@@ -564,7 +655,10 @@ export class TelegramMovieService {
                 );
                 logger.info(`tgmovie: forwarded ${file.fileName} to @${botName} (after ${lastId}), waiting for links`);
                 const { links, limited } = await this._waitForLinks(bot, botName, before, lastId);
-                if (links.length) return { links, bot: botName };
+                if (links.length) {
+                    await this._storeLinks(file, links, botName);
+                    return { links, bot: botName };
+                }
                 if (limited) {
                     this._markLimited(botName);
                     continue;
@@ -638,7 +732,8 @@ export class TelegramMovieService {
             results.push(entry);
             if (onFile) await onFile(entry, index, files.length);
             logger.info(`tgmovie: file ${index + 1}/${files.length} done (${entry.links.length} link(s))`);
-            await sleep(FORWARD_GAP_MS);
+            // No fixed sleep here — _paceForward spaces the actual forwards,
+            // and cached files should stream back instantly.
         }
         return { files: results, totalFound: files.length, fellBack, wantedQuality: wanted };
     }
