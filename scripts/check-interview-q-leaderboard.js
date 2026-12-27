@@ -35,7 +35,7 @@ const docs = [
         correct_option: 'B',
         question_posted_at: new Date('2026-08-28T10:00:00+05:30'),
         votes: [
-            { voter_jid: 'a@s.whatsapp.net', voter_phone: '91a', voter_name: 'Priya', option: 'B' },
+            { voter_jid: 'a@s.whatsapp.net', voter_phone: '919999999991', voter_name: 'Priya', option: 'B', voted_at: new Date('2026-08-28T10:01:00+05:30') },
             { voter_jid: 'b@s.whatsapp.net', voter_phone: '91b', voter_name: 'Amit', option: 'A' },
         ],
     },
@@ -44,8 +44,8 @@ const docs = [
         correct_option: 'A',
         question_posted_at: new Date('2026-08-29T10:00:00+05:30'),
         votes: [
-            { voter_jid: 'a@s.whatsapp.net', voter_phone: '91a', voter_name: 'Priya', option: 'A' },
-            { voter_jid: 'b@s.whatsapp.net', voter_phone: '91b', voter_name: 'Amit', option: 'A' },
+            { voter_jid: 'a@s.whatsapp.net', voter_phone: '919999999991', voter_name: 'Priya', option: 'A', voted_at: new Date('2026-08-29T10:05:00+05:30') },
+            { voter_jid: 'b@s.whatsapp.net', voter_phone: '91b', voter_name: 'Amit', option: 'A', voted_at: new Date('2026-08-29T10:02:00+05:30') },
             { voter_jid: 'c@s.whatsapp.net', voter_phone: '91c', voter_name: 'Rahul', option: 'C' },
         ],
     },
@@ -68,16 +68,37 @@ assert.equal(board[1].correct, 1);
 assert.equal(board[1].attempted, 2);
 assert.ok(!board.some((r) => r.name === 'X'), 'weekly summary votes ignored');
 
-const text = formatWeeklyLeaderboard(board, { weekLabel: 'Week of 28 Aug' });
-assert.match(text, /WEEKLY INTERVIEW LEADERBOARD/);
-assert.match(text, /🥇 \*Priya\*/);
-assert.match(text, /🥈 \*Amit\*/);
+// XP: Priya 2 correct*10 + 1 speed*5 + streak(2)*5 = 30 -> HELPER, Level 2
+assert.equal(board[0].xp, 30);
+assert.equal(board[0].title, 'HELPER');
+assert.equal(board[0].level, 2);
+assert.equal(board[0].speedBonus, 1);
+assert.equal(board[0].todayCorrect, 1);
+assert.equal(board[0].todayTotal, 1);
+// Amit 1 correct*10 + 1 speed*5 = 15 -> NEWBIE
+assert.equal(board[1].xp, 15);
+assert.equal(board[1].title, 'NEWBIE');
+
+const text = formatWeeklyLeaderboard(board, { weekLabel: 'Week of 28 Aug', callerPhone: '9999999991' });
+assert.match(text, /INTERVIEW CHAMPIONS/);
+assert.match(text, /👑 \*Priya\* · HELPER/);
+assert.match(text, /Level 2 ▰▰▱▱▱▱▱▱ 30 XP/);
+assert.match(text, /⚡ 1 speed bonus/);
+assert.match(text, /🥈 \*Amit\* · NEWBIE/);
+assert.match(text, /👤 \*Tum\* · Rank 1 · Helper/);
+assert.match(text, /Expert ke liye 50 XP aur/);
+assert.match(text, /Aaj 1\/1 sahi, 2 aur to Daily Star/);
+
+// Caller with no votes still gets own section
+const guest = formatWeeklyLeaderboard(board, { callerPhone: '910000000000' });
+assert.match(guest, /Rank — · Newbie/);
+assert.match(guest, /Helper ke liye 30 XP aur/);
 
 const combined = formatWeeklySummary(docs.filter((d) => d.type !== 'Weekly Summary'), {
     weekLabel: 'Week of 28 Aug',
     leaderboardText: text,
 });
-assert.match(combined, /LEADERBOARD/);
+assert.match(combined, /INTERVIEW CHAMPIONS/);
 assert.match(combined, /WEEKEND INTERVIEW Q RECAP/);
 
 const ping = withHiddenMentions('🧠 Interview Q', {

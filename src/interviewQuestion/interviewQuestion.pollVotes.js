@@ -73,15 +73,46 @@ export function voterCandidatesFromMsg(msg, meId) {
     return [...new Set(out.filter(Boolean))];
 }
 
+const TITLES = [
+    { min: 140, name: 'GURU' },
+    { min: 80, name: 'EXPERT' },
+    { min: 30, name: 'HELPER' },
+    { min: 0, name: 'NEWBIE' },
+];
+const LEVEL_XP = [0, 20, 40, 70, 100, 140, 180, 230];
+
+export function titleForXp(xp) {
+    return TITLES.find((t) => xp >= t.min).name;
+}
+
+export function levelForXp(xp) {
+    let level = 1;
+    LEVEL_XP.forEach((min, i) => { if (xp >= min) level = i + 1; });
+    return level;
+}
+
+function progressBar(level) {
+    const filled = Math.min(level, 8);
+    return '▰'.repeat(filled) + '▱'.repeat(8 - filled);
+}
+
+function nextTitle(xp) {
+    return [...TITLES].reverse().find((t) => xp < t.min) || null;
+}
+
 /**
  * Build ranked weekly standings from question docs that carry `votes[]`.
+ * XP: correct +10, first correct vote (speed) +5, streak day beyond
+ * the first +5, Daily Star day (3+ correct same IST day) +20.
  * @param {object[]} docs
  * @param {{ nowMs?: number, timezone?: string }} [opts]
  */
 export function buildWeeklyLeaderboard(docs, opts = {}) {
     const tz = opts.timezone || 'Asia/Kolkata';
     const nowMs = opts.nowMs || Date.now();
-    /** @type {Map<string, { key: string, name: string, phone: string, correct: number, attempted: number, correctDays: Set<string> }>} */
+    const todayKey = istDayKey(nowMs, tz);
+    let todayTotal = 0;
+    /** @type {Map<string, object>} */
     const byKey = new Map();
 
     for (const doc of docs || []) {
@@ -89,8 +120,22 @@ export function buildWeeklyLeaderboard(docs, opts = {}) {
         const correct = String(doc.correct_option || '').toUpperCase();
         if (!correct || !LETTERS.includes(correct)) continue;
         const dayKey = istDayKey(doc.question_posted_at || doc.created_at, tz);
+        if (dayKey === todayKey) todayTotal += 1;
 
-        for (const vote of doc.votes || []) {
+        const votes = doc.votes || [];
+        // Speed bonus: earliest timestamped correct vote only.
+        let speedKey = '';
+        let speedAt = Infinity;
+        for (const vote of votes) {
+            if (String(vote.option || '').toUpperCase() !== correct) continue;
+            const at = vote.voted_at ? new Date(vote.voted_at).getTime() : NaN;
+            if (Number.isFinite(at) && at < speedAt) {
+                speedAt = at;
+                speedKey = String(vote.voter_phone || vote.voter_jid || '').trim();
+            }
+        }
+
+        for (const vote of votes) {
             const key = String(vote.voter_phone || vote.voter_jid || '').trim();
             if (!key) continue;
             let row = byKey.get(key);
@@ -101,7 +146,10 @@ export function buildWeeklyLeaderboard(docs, opts = {}) {
                     phone: String(vote.voter_phone || ''),
                     correct: 0,
                     attempted: 0,
+                    speedBonus: 0,
+                    todayCorrect: 0,
                     correctDays: new Set(),
+                    correctByDay: new Map(),
                 };
                 byKey.set(key, row);
             }
@@ -109,22 +157,43 @@ export function buildWeeklyLeaderboard(docs, opts = {}) {
             row.attempted += 1;
             if (String(vote.option || '').toUpperCase() === correct) {
                 row.correct += 1;
-                if (dayKey) row.correctDays.add(dayKey);
+                if (key === speedKey) row.speedBonus += 1;
+                if (dayKey) {
+                    row.correctDays.add(dayKey);
+                    row.correctByDay.set(dayKey, (row.correctByDay.get(dayKey) || 0) + 1);
+                    if (dayKey === todayKey) row.todayCorrect += 1;
+                }
             }
         }
     }
 
-    const rows = [...byKey.values()].map((r) => ({
-        name: r.name,
-        phone: r.phone,
-        correct: r.correct,
-        attempted: r.attempted,
-        accuracy: r.attempted ? r.correct / r.attempted : 0,
-        streak: computeStreak(r.correctDays, nowMs, tz),
-    }));
+    const rows = [...byKey.values()].map((r) => {
+        const streak = computeStreak(r.correctDays, nowMs, tz);
+        const dailyStars = [...r.correctByDay.values()].filter((n) => n >= 3).length;
+        const xp = r.correct * 10
+            + r.speedBonus * 5
+            + Math.max(0, streak - 1) * 5
+            + dailyStars * 20;
+        return {
+            name: r.name,
+            phone: r.phone,
+            correct: r.correct,
+            attempted: r.attempted,
+            accuracy: r.attempted ? r.correct / r.attempted : 0,
+            streak,
+            speedBonus: r.speedBonus,
+            dailyStars,
+            todayCorrect: r.todayCorrect,
+            todayTotal,
+            xp,
+            title: titleForXp(xp),
+            level: levelForXp(xp),
+        };
+    });
 
     rows.sort(
         (a, b) =>
+            b.xp - a.xp ||
             b.correct - a.correct ||
             b.accuracy - a.accuracy ||
             b.streak - a.streak ||
@@ -134,29 +203,65 @@ export function buildWeeklyLeaderboard(docs, opts = {}) {
     return rows;
 }
 
-export function formatWeeklyLeaderboard(rows, { weekLabel = '', limit = 10 } = {}) {
-    let text = '━━━━━━━━━━━━━━━━━━━━━━━━━━━\n';
-    text += '🏆 *WEEKLY INTERVIEW LEADERBOARD*\n';
-    text += '━━━━━━━━━━━━━━━━━━━━━━━━━━━\n';
+function samePerson(rowPhone, callerPhone) {
+    const a = String(rowPhone || '').replace(/\D/g, '');
+    const b = String(callerPhone || '').replace(/\D/g, '');
+    if (!a || !b) return false;
+    return a === b || a.slice(-10) === b.slice(-10);
+}
+
+export function formatWeeklyLeaderboard(rows, { weekLabel = '', limit = 10, callerPhone = '', todayTotal = null } = {}) {
+    let text = '╭━━━━━━━━━━━━━━╮\n';
+    text += '🏆 *INTERVIEW CHAMPIONS*\n';
+    text += '╰━━━━━━━━━━━━━━╯\n';
     if (weekLabel) text += `_${weekLabel}_\n`;
     text += '\n';
 
-    const list = (rows || []).filter((r) => r.attempted > 0).slice(0, limit);
+    const all = (rows || []).filter((r) => r.attempted > 0);
+    const list = all.slice(0, limit);
     if (!list.length) {
         text += '_No poll votes this week yet — answer the next MCQ!_\n';
-        return text;
+    } else {
+        const medals = ['👑', '🥈', '🥉'];
+        list.forEach((r, i) => {
+            const xp = r.xp ?? r.correct * 10;
+            const title = r.title || titleForXp(xp);
+            const level = r.level || levelForXp(xp);
+            if (i < 3) {
+                text += `${medals[i]} *${r.name}* · ${title}\n`;
+                text += `Level ${level} ${progressBar(level)} ${xp} XP\n`;
+                text += `✅ ${r.correct}/${r.attempted} sahi`;
+                if (r.streak > 1) text += ` · 🔥 ${r.streak} din streak`;
+                if (r.speedBonus) text += ` · ⚡ ${r.speedBonus} speed bonus`;
+                text += '\n\n';
+            } else {
+                text += `${i + 1}. *${r.name}* · ${title} · Level ${level} · ${xp} XP · ✅ ${r.correct}/${r.attempted}\n`;
+            }
+        });
+        if (all.length > limit) text += `\n_…and ${all.length - limit} more_\n`;
     }
 
-    const medals = ['🥇', '🥈', '🥉'];
-    list.forEach((r, i) => {
-        const medal = medals[i] || `${i + 1}.`;
-        const pct = Math.round(r.accuracy * 100);
-        const streakBit = r.streak > 1 ? ` · streak ${r.streak}` : '';
-        text += `${medal} *${r.name}* — ${r.correct}/${r.attempted} (${pct}%)${streakBit}\n`;
-    });
-
-    if ((rows || []).length > limit) {
-        text += `\n_…and ${(rows || []).length - limit} more_\n`;
+    if (callerPhone) {
+        const idx = all.findIndex((r) => samePerson(r.phone, callerPhone));
+        const me = idx >= 0 ? all[idx] : null;
+        const xp = me?.xp ?? 0;
+        const title = me?.title || titleForXp(xp);
+        const level = me?.level || levelForXp(xp);
+        const next = nextTitle(xp);
+        const total = todayTotal ?? me?.todayTotal ?? all[0]?.todayTotal ?? 0;
+        const today = me?.todayCorrect ?? 0;
+        text += '╭━━━━━━━━━━━━━━╮\n';
+        text += `👤 *Tum* · Rank ${idx >= 0 ? idx + 1 : '—'} · ${title[0]}${title.slice(1).toLowerCase()}\n`;
+        text += `Level ${level} ${progressBar(level)} ${xp} XP\n`;
+        text += next
+            ? `🎯 ${next.name[0]}${next.name.slice(1).toLowerCase()} ke liye ${next.min - xp} XP aur\n`
+            : '🎯 Guru title unlock hai 👑\n';
+        if (total > 0) {
+            text += today >= 3
+                ? `📅 Aaj ${today}/${total} sahi · Daily Star mil gaya ⭐\n`
+                : `📅 Aaj ${today}/${total} sahi, ${3 - today} aur to Daily Star ⭐\n`;
+        }
+        text += '╰━━━━━━━━━━━━━━╯\n';
     }
     return text;
 }

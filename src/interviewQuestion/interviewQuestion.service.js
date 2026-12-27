@@ -330,11 +330,9 @@ export function formatWeeklySummary(docs, { weekLabel = '', leaderboardText = ''
 }
 
 const LEADERBOARD_AI_SYSTEM = [
-    'You write a WhatsApp-ready WEEKLY INTERVIEW MCQ LEADERBOARD for a coding/interview prep group.',
+    'You write a short roast corner below a WhatsApp interview MCQ leaderboard (the standings table is already shown above your text).',
     'Style: savage-but-loving roast commentary — funny, specific, competitive, Hinglish OK.',
-    'MUST include the real standings with scores (correct/attempted) for the top names given.',
-    'Use 🥇🥈🥉 for top 3. Keep under 1200 characters. No markdown fences. No inventing people.',
-    'Start with a short banner line like "🏆 WEEKLY INTERVIEW LEADERBOARD".',
+    'Mention the top names with their XP/title. Keep under 600 characters. No markdown fences. No inventing people. Do not repeat the full standings.',
     'End with one punchy one-liner that makes people want to vote next week.',
 ].join(' ');
 
@@ -700,7 +698,7 @@ class InterviewQuestionService {
         }
     }
 
-    async getLeaderboardForJid(jid, { sinceMs, limit = 10, ai = true } = {}) {
+    async getLeaderboardForJid(jid, { sinceMs, limit = 10, ai = true, callerPhone = '' } = {}) {
         const since = new Date(sinceMs || Date.now() - 7 * 24 * 60 * 60 * 1000);
         const docs = await this.store.findPostedSince(jid, since);
         const rows = buildWeeklyLeaderboard(docs, {
@@ -712,8 +710,8 @@ class InterviewQuestionService {
             month: 'short',
         })}`;
         const text = ai
-            ? await this.renderLeaderboardText(rows, { weekLabel, limit })
-            : formatWeeklyLeaderboard(rows, { weekLabel, limit });
+            ? await this.renderLeaderboardText(rows, { weekLabel, limit, callerPhone })
+            : formatWeeklyLeaderboard(rows, { weekLabel, limit, callerPhone });
         return {
             rows: rows.slice(0, limit),
             allRows: rows,
@@ -726,8 +724,9 @@ class InterviewQuestionService {
     /**
      * AI roast leaderboard every time; falls back to the static board on LLM failure.
      */
-    async renderLeaderboardText(rows, { weekLabel = '', limit = 10 } = {}) {
-        const fallback = formatWeeklyLeaderboard(rows, { weekLabel, limit });
+    async renderLeaderboardText(rows, { weekLabel = '', limit = 10, callerPhone = '', roast = true } = {}) {
+        const fallback = formatWeeklyLeaderboard(rows, { weekLabel, limit, callerPhone });
+        if (!roast) return fallback;
         const top = (rows || []).filter((r) => r.attempted > 0).slice(0, limit);
         if (!top.length || !this.llm?.isConfigured?.()) return fallback;
 
@@ -739,6 +738,10 @@ class InterviewQuestionService {
                 attempted: r.attempted,
                 accuracy_pct: Math.round(r.accuracy * 100),
                 streak: r.streak,
+                xp: r.xp,
+                title: r.title,
+                level: r.level,
+                speed_bonus: r.speedBonus,
             }));
             const { text } = await this.llm.completeChat({
                 systemPrompt: LEADERBOARD_AI_SYSTEM,
@@ -762,7 +765,7 @@ class InterviewQuestionService {
             // Guard: at least one real name must appear so the model can't invent a board.
             const hasName = top.some((r) => cleaned.includes(r.name));
             if (!hasName) return fallback;
-            return cleaned;
+            return `${fallback}\n🔥 *Roast corner*\n${cleaned}`;
         } catch (err) {
             logger.warn(`Interview Q AI leaderboard failed: ${err.message}`);
             return fallback;
@@ -940,6 +943,7 @@ class InterviewQuestionService {
                 const leaderboardText = await this.renderLeaderboardText(leaderboardRows, {
                     weekLabel,
                     limit: 10,
+                    roast: false,
                 });
                 const tagPack = await this.buildLeaderboardTagPack(group.group_id, leaderboardRows, {
                     limit: 10,

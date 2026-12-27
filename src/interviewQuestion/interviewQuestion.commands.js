@@ -109,6 +109,7 @@ export async function handleInterviewQ(sock, chatId, senderJid, args, ctx) {
             const { text, allRows, jid } = await interviewQuestionService.getLeaderboardForJid(chatId, {
                 sinceMs: Date.now() - 7 * 24 * 60 * 60 * 1000,
                 limit: 10,
+                callerPhone: extractPhoneNumber(senderJid) || '',
             });
             // Tag the leaderboard players (only in groups; /tagme opt-ins resolve by phone).
             const tagPack = isGroupMessage(chatId)
