@@ -855,6 +855,7 @@ class WhatsAppService {
             'videoMessage', 'audioMessage', 'documentMessage',
             'stickerMessage', 'contactMessage', 'locationMessage',
             'liveLocationMessage', 'templateMessage', 'buttonsMessage',
+            'templateButtonReplyMessage', 'buttonsResponseMessage', 'interactiveResponseMessage',
             'listMessage', 'viewOnceMessage', 'viewOnceMessageV2',
             'viewOnceMessageV2Extension',
             'ephemeralMessage', 'documentWithCaptionMessage',
@@ -941,7 +942,13 @@ class WhatsAppService {
         }
         // fromMe is normally ignored (bot echoes), but owner typing /vv etc. on the bot
         // phone in a DM must work — especially view-once reveal in private chats.
-        if (msg.key.fromMe && !selfChat && !isCommandMessage) {
+        // Owner shares the bot number: his 1/2 (or button tap) answering a
+        // pending /tgstk choice is fromMe but must not be dropped.
+        const tgChoiceReply = msg.key.fromMe && !selfChat
+            && this.commandController?.hasPendingTgStkChoice?.(chatId)
+            && ['1', '2', 'pack', 'normal', '📦 sticker pack', '🎭 normal stickers']
+                .includes((messageTextPreview || '').trim().toLowerCase());
+        if (msg.key.fromMe && !selfChat && !isCommandMessage && !tgChoiceReply) {
             return;
         }
 

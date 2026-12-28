@@ -234,7 +234,60 @@ export async function sendStickerResiliently(
     return false;
 }
 
-async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwarder = null, getSock = null) {
+// /tgstk pack-vs-normal choice awaiting a button tap or a 1/2 text reply.
+// Buttons don't render on iPhone, so the text reply is the real path and
+// buttons are only a shortcut where they show.
+export const pendingTgStkChoices = new Map();
+const TGSTK_CHOICE_TTL_MS = 5 * 60_000;
+
+export function parseTgStkChoice(text) {
+    const t = String(text || '').trim().toLowerCase();
+    if (['1', 'pack', 'sticker pack', '📦 sticker pack'].includes(t)) return 'pack';
+    if (['2', 'normal', 'stickers', '🎭 normal stickers'].includes(t)) return 'normal';
+    return null;
+}
+
+export function chunkStickers(stickers, size = 30) {
+    const out = [];
+    for (let i = 0; i < stickers.length; i += size) out.push(stickers.slice(i, i + size));
+    return out;
+}
+
+async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwarder = null, getSock = null, mode = null, senderJid = null) {
+    // Direct mode: /tgstk pack <link> or /tgstk <link> normal
+    if (!mode && args.length > 1) {
+        const first = parseTgStkChoice(args[0]);
+        const last = parseTgStkChoice(args[args.length - 1]);
+        if (first) { mode = first; args = args.slice(1); }
+        else if (last) { mode = last; args = args.slice(0, -1); }
+    }
+    if (!mode && args.length) {
+        pendingTgStkChoices.set(String(chatId), {
+            args, quotedMessage, stickerForwarder, getSock, senderJid,
+            expiresAt: Date.now() + TGSTK_CHOICE_TTL_MS,
+        });
+        const body =
+            '🎭 *Telegram Stickers*\n\nKaise bhejun?\n\n' +
+            '*1* — 📦 Sticker pack (View sticker pack wala)\n' +
+            '*2* — 🎭 Normal stickers (ek ek karke)\n\n' +
+            '_Button dabao, ya sirf 1 ya 2 reply karo._';
+        try {
+            await sock.sendMessage(chatId, {
+                replyButtons: {
+                    body,
+                    footer: 'iPhone par button na dikhe to 1 ya 2 type karo',
+                    buttons: [
+                        { id: '1', text: '📦 Sticker pack' },
+                        { id: '2', text: '🎭 Normal stickers' },
+                    ],
+                },
+            }, quotedMessage ? { quoted: quotedMessage } : {});
+        } catch (err) {
+            logger.warn(`TG stk buttons failed, text fallback: ${err?.message || err}`);
+            await safeSendMessage(sock, chatId, { text: body }, quotedMessage);
+        }
+        return;
+    }
     if (!telegramStickerService.isConfigured) {
         await safeSendMessage(sock, chatId, {
             text: '❌ Telegram Bot token not configured.\nSet `TELEGRAM_BOT_TOKEN` in .env (create a bot via @BotFather on Telegram).',
@@ -416,6 +469,50 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
         let sent = 0;
         let sendFailed = 0;
         let animatedSent = 0;
+        if (mode === 'pack') {
+            // WhatsApp sticker pack (View sticker pack), split at 30 like
+            // other bots do — 119 stickers become 4 packs.
+            const chunks = chunkStickers(stickers, 30);
+            for (let ci = 0; ci < chunks.length; ci++) {
+                if (signal.aborted) break;
+                const chunk = chunks[ci];
+                const name = (pack.title || packName) + (chunks.length > 1 ? ` ${ci + 1}` : '');
+                const ok = await sendStickerResiliently(sock, chatId, {
+                    stickerPack: {
+                        name,
+                        publisher: process.env.STICKER_PACK_AUTHOR?.trim() || 'Sassy Bot',
+                        cover: chunk[0].buffer,
+                        stickers: chunk.map((st) => ({
+                            data: st.buffer,
+                            emojis: st.emoji ? [st.emoji] : [],
+                        })),
+                    },
+                }, quotedMessage, getSock, signal);
+                if (ok) {
+                    sent += chunk.length;
+                    animatedSent += chunk.filter((st) => st.isAnimated).length;
+                    for (const st of chunk) importProgress.markDone(chatId, packName, st.index);
+                } else {
+                    sendFailed += chunk.length;
+                }
+                const done = resumeCount + sent + sendFailed;
+                await updateProgress(
+                    `🎭 *${pack.title || packName}*\n\n📦 Pack ${ci + 1}/${chunks.length} ${ok ? 'sent' : 'failed'} — ${done}/${total}\n\n_Send /tgstop to cancel._`
+                );
+            }
+            importProgress.flush();
+            const totalDeliveredPack = resumeCount + sent;
+            if (totalDeliveredPack >= total) importProgress.clear(chatId, packName);
+            importProgress.flush();
+            await updateProgress(
+                `✅ *${pack.title || packName}* — ${chunks.length} sticker pack(s) sent, ${sent} sticker(s)` +
+                (sendFailed ? `\n❌ ${sendFailed} failed` : '') +
+                `\n_Pack: ${totalDeliveredPack}/${total} stickers sent_`,
+                { force: true }
+            );
+            logger.info(`TG sticker pack (pack mode) imported: ${packName} — ${sent} sent in ${chunks.length} pack(s), ${sendFailed} failed`);
+            return;
+        }
         // Sends are network-bound (upload), so run a few at once instead of
         // strictly one at a time — a 45-sticker pack took minutes serially.
         // Chunks keep the pack order roughly intact and the progress honest.
@@ -950,7 +1047,7 @@ export const COMMAND_HANDLERS = {
             void safeSendMessage(sock, chatId, { text: '⚠️ Failed to generate RGB sticker.' }, originalMsg);
         });
     },
-    tgstickers: async ({ sock, chatId, args, originalMsg, ctx }) => {
+    tgstickers: async ({ sock, chatId, senderJid, args, originalMsg, ctx }) => {
         const groupManager = ctx?.groupManager;
         if (groupManager && isGroupMessage(chatId)) {
             const enabled = await groupManager.isTgStickerEnabled(chatId);
@@ -959,7 +1056,7 @@ export const COMMAND_HANDLERS = {
                 return;
             }
         }
-        void handleTgStickers(sock, chatId, args, originalMsg, ctx?.stickerForwarder, ctx?.getSock).catch((err) => {
+        void handleTgStickers(sock, chatId, args, originalMsg, ctx?.stickerForwarder, ctx?.getSock, null, senderJid).catch((err) => {
             logger.error('TG stickers command error:', err);
             void safeSendMessage(sock, chatId, { text: `⚠️ ${err.message || 'Failed to import stickers.'}` }, originalMsg);
         });
@@ -1243,9 +1340,36 @@ class CommandController {
         };
     }
 
+    hasPendingTgStkChoice(chatId) {
+        const pending = pendingTgStkChoices.get(String(chatId));
+        return Boolean(pending && pending.expiresAt > Date.now());
+    }
+
     async tryHandlePendingInput(sock, chatId, messageText, senderJid, originalMsg = null) {
         if (messageText?.trim()?.startsWith('/')) {
             return false;
+        }
+
+        // /tgstk choice: button tap (text = button label/id) or plain 1/2.
+        // Only the user who ran the command may choose.
+        const tgChoice = pendingTgStkChoices.get(String(chatId));
+        if (tgChoice) {
+            if (tgChoice.expiresAt <= Date.now()) {
+                pendingTgStkChoices.delete(String(chatId));
+            } else {
+                const mode = parseTgStkChoice(messageText);
+                const sameSender = !tgChoice.senderJid || !senderJid
+                    || extractPhoneNumber(tgChoice.senderJid) === extractPhoneNumber(senderJid)
+                    || String(tgChoice.senderJid) === String(senderJid);
+                if (mode && sameSender) {
+                    pendingTgStkChoices.delete(String(chatId));
+                    void handleTgStickers(
+                        sock, chatId, tgChoice.args, tgChoice.quotedMessage,
+                        tgChoice.stickerForwarder, tgChoice.getSock, mode, senderJid
+                    ).catch((err) => logger.error('TG stickers choice error:', err));
+                    return true;
+                }
+            }
         }
 
         const ctx = { ...this._ctx(), originalMsg };

@@ -107,6 +107,19 @@ export function getTextFromWAMessage(message) {
     if (c.documentMessage?.caption) {
         return c.documentMessage.caption;
     }
+    // Button taps arrive as reply messages, not typed text.
+    if (c.templateButtonReplyMessage?.selectedDisplayText) {
+        return c.templateButtonReplyMessage.selectedDisplayText;
+    }
+    if (c.templateButtonReplyMessage?.selectedId) {
+        return c.templateButtonReplyMessage.selectedId;
+    }
+    if (c.buttonsResponseMessage?.selectedDisplayText) {
+        return c.buttonsResponseMessage.selectedDisplayText;
+    }
+    if (c.buttonsResponseMessage?.selectedButtonId) {
+        return c.buttonsResponseMessage.selectedButtonId;
+    }
     return '';
 }
 
