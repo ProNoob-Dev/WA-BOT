@@ -77,6 +77,11 @@ const renamed = buildRenamedStickerPack(packMessage, zip, 'dashuDADDY', 'Sassy B
 assert.equal(renamed.name, 'dashuDADDY');
 assert.equal(renamed.publisher, 'Sassy Bot', 'bot author, not DASHUBOSS');
 assert.equal(renamed.description, 'Sassy Bot', 'card subtitle carries the author');
+
+// Leaf credit: description carries it once, publisher stays short.
+const leafRenamed = buildRenamedStickerPack(packMessage, zip, 'dashuDADDY', 'Created By Sassy Bot 🍃');
+assert.equal(leafRenamed.publisher, 'Sassy Bot', 'publisher not a second full credit');
+assert.equal(leafRenamed.description, 'Created By Sassy Bot 🍃', 'leaf credit once, on the card');
 assert.ok(renamed.cover.equals(tray), 'tray icon kept as cover');
 assert.deepEqual(renamed.stickers.map((s) => s.data.toString('latin1').slice(-4)), ['bbbb', 'aaaa'],
     'metadata order preserved');

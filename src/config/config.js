@@ -26,6 +26,31 @@ export function stickerPackAuthor() {
     return process.env.STICKER_PACK_AUTHOR?.trim() || DEFAULT_STICKER_PACK_AUTHOR;
 }
 
+/**
+ * WhatsApp sticker details show "pack • author". Live env sets both to a
+ * "Created By Sassy Bot" credit (pack 🍁, author 🍃), so the credit showed
+ * twice on normal stickers and on stickers inside a pack. Collapse a
+ * duplicated credit to one leaf line; distinct pack/author pass through.
+ */
+export function stickerExifMetadata(pack = '', author = '') {
+    pack = String(pack || '').trim();
+    author = String(author || '').trim();
+    const credit = (s) => /created by sassy bot/i.test(s);
+    if (pack && author && (pack.toLowerCase() === author.toLowerCase()
+        || (credit(pack) && credit(author)))) {
+        return { pack: author, author: '' };
+    }
+    return { pack, author };
+}
+
+/**
+ * Pack-card subtitle comes from description, so keep the full credit there
+ * and a short publisher, instead of the same credit in both fields.
+ */
+export function stickerPackPublisher(author = stickerPackAuthor()) {
+    return /created by sassy bot/i.test(author) ? 'Sassy Bot' : author;
+}
+
 export const config = {
     WHATSAPP_CHAT_ID: process.env.WHATSAPP_CHAT_ID || '',
     CHECK_INTERVAL: parseInt(process.env.CHECK_INTERVAL) || 180, // seconds

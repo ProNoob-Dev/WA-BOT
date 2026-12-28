@@ -1,7 +1,10 @@
 import assert from 'node:assert';
 import { parseTgStkChoice, parseTgStkCancel, chunkStickers, pendingTgStkChoices, pendingTgStkCancels } from '../src/controllers/CommandController.js';
 import { getTextFromWAMessage } from '../src/utils/waMessage.js';
-import { stickerPackAuthor, DEFAULT_STICKER_PACK_AUTHOR } from '../src/config/config.js';
+import {
+    stickerPackAuthor, DEFAULT_STICKER_PACK_AUTHOR,
+    stickerExifMetadata, stickerPackPublisher,
+} from '../src/config/config.js';
 import StickerForwarder from '../src/services/StickerForwarder.js';
 
 // Default pack author carries the leaf SassyBot credit (env may override)
@@ -10,6 +13,27 @@ delete process.env.STICKER_PACK_AUTHOR;
 assert.equal(stickerPackAuthor(), 'Created By Sassy Bot 🍃');
 process.env.STICKER_PACK_AUTHOR = '  ';
 assert.equal(stickerPackAuthor(), 'Created By Sassy Bot 🍃', 'blank env falls back');
+
+// Double credit regression: live pack 🍁 + author 🍃 showed twice in
+// sticker details ("pack • author"); collapse to the leaf credit once.
+assert.deepEqual(
+    stickerExifMetadata('Created By Sassy Bot 🍁', 'Created By Sassy Bot 🍃'),
+    { pack: 'Created By Sassy Bot 🍃', author: '' },
+    'duplicated Sassy Bot credit collapses to one leaf line'
+);
+assert.deepEqual(
+    stickerExifMetadata('My Pack', 'Jaikishan'),
+    { pack: 'My Pack', author: 'Jaikishan' },
+    'distinct pack/author pass through'
+);
+assert.deepEqual(
+    stickerExifMetadata('My Pack', 'Created By Sassy Bot 🍃'),
+    { pack: 'My Pack', author: 'Created By Sassy Bot 🍃' },
+    'real pack name plus credit both kept'
+);
+assert.equal(stickerPackPublisher('Created By Sassy Bot 🍃'), 'Sassy Bot',
+    'pack publisher short, full credit stays in description');
+assert.equal(stickerPackPublisher('Jaikishan'), 'Jaikishan');
 
 // Text reply always works (iPhone buttons don't render)
 assert.equal(parseTgStkChoice('1'), 'pack');

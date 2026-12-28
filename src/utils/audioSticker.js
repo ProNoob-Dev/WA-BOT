@@ -28,6 +28,7 @@ import {
     proto,
 } from 'baileys';
 import { createDownloadContext } from './stickerDownload.js';
+import { stickerExifMetadata } from '../config/config.js';
 
 const AUDIO_STICKER_FIELD = 134;
 const AUDIO_STICKER_TAG = (AUDIO_STICKER_FIELD << 3) | 2; // 1074
@@ -243,7 +244,7 @@ export async function downloadAudioStickerAudio(sock, audioMessage) {
  */
 export async function stampSoundStickerExif(webpBuffer, audioBuffer, { pack = '', author = '' } = {}) {
     const WSF = (await import('wa-sticker-formatter')).default;
-    const exif = new WSF.Exif({ pack, author });
+    const exif = new WSF.Exif(stickerExifMetadata(pack, author));
     exif.data.emojis = ['🔊'];
     exif.data['sound-sha256'] = createHash('sha256').update(audioBuffer).digest('base64');
     return exif.add(webpBuffer);

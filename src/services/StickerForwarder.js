@@ -14,6 +14,7 @@ import {
     sendAudioSticker,
     stampSoundStickerExif,
 } from '../utils/audioSticker.js';
+import { stickerExifMetadata } from '../config/config.js';
 
 const MAX_QUEUE_SIZE = 1000;
 const MAX_COMPLETED = 2000;
@@ -401,7 +402,7 @@ class StickerForwarder {
                 })
                 : await (async () => {
                     const WSF = (await import('wa-sticker-formatter')).default;
-                    const exif = new WSF.Exif({ pack: this.packName, author: this.packAuthor });
+                    const exif = new WSF.Exif(stickerExifMetadata(this.packName, this.packAuthor));
                     return exif.add(buffer);
                 })();
             if (isValidWebpBuffer(stamped)) {

@@ -35,6 +35,6 @@ services:
       #   value: "918830285258"
       # ── Stickers ──
       - key: STICKER_PACK_NAME
-        value: "Created By Sassy Bot 🤖"
+        value: "Created By Sassy Bot 🍃"
       - key: STICKER_PACK_AUTHOR
         value: "Created By Sassy Bot 🍃"

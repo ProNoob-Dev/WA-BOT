@@ -23,7 +23,7 @@
  */
 
 import { logger } from '../utils/logger.js';
-import { config } from '../config/config.js';
+import { config, stickerExifMetadata } from '../config/config.js';
 import axios from 'axios';
 import fs from 'fs';
 import path from 'path';
@@ -816,8 +816,9 @@ class TelegramStickerService {
      * a sticker without metadata still beats no sticker.
      */
     async applyStickerMetadata(buffer) {
-        const pack = config.STICKER_PACK_NAME || '';
-        const author = config.STICKER_PACK_AUTHOR || '';
+        const { pack, author } = stickerExifMetadata(
+            config.STICKER_PACK_NAME, config.STICKER_PACK_AUTHOR
+        );
         if (!pack && !author) return buffer;
 
         try {

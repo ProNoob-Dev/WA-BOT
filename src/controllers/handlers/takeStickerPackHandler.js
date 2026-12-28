@@ -3,7 +3,7 @@ import { inflateRawSync } from 'node:zlib';
 import { downloadMediaMessage, normalizeMessageContent } from 'baileys';
 import { logger } from '../../utils/logger.js';
 import { buildQuotedTargetMessage, getContextInfo, safeSendMessage } from '../../utils/waMessage.js';
-import { stickerPackAuthor } from '../../config/config.js';
+import { stickerPackAuthor, stickerPackPublisher } from '../../config/config.js';
 
 const MAX_PACK_STICKERS = 60;
 const MAX_ENTRY_BYTES = 1024 * 1024;
@@ -104,8 +104,8 @@ export function buildRenamedStickerPack(packMessage, zip, name, publisher) {
     const tray = packMessage?.trayIconFileName ? entries.get(packMessage.trayIconFileName) : null;
     return {
         name,
-        publisher,
-        // Also in description, so the credit shows on card/details.
+        publisher: stickerPackPublisher(publisher),
+        // Credit in description, so it shows on the pack card.
         description: publisher,
         cover: tray?.length ? tray : stickers[0].data,
         stickers: stickers.map((st) => ({

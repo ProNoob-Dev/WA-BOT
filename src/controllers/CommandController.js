@@ -13,7 +13,7 @@ import { sendAndDelete } from '../utils/autoDelete.js';
 import { extractPhoneNumber, isGroupMessage } from '../utils/permissions.js';
 import { getSafeSendOptions, safeSendMessage, plainSendMessage, editMessageText } from '../utils/waMessage.js';
 import { botTelemetry } from '../utils/botTelemetry.js';
-import { stickerPackAuthor } from '../config/config.js';
+import { stickerPackAuthor, stickerPackPublisher } from '../config/config.js';
 
 import {
     handlePing,
@@ -507,8 +507,8 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
                 const name = (pack.title || packName) + (chunks.length > 1 ? ` ${ci + 1}` : '');
                 const stickerPack = {
                     name,
-                    publisher: stickerPackAuthor(),
-                    // Also in description, so the credit shows on card/details.
+                    publisher: stickerPackPublisher(),
+                    // Credit in description, so it shows on the pack card.
                     description: stickerPackAuthor(),
                     cover: chunk[0].buffer,
                     stickers: chunk.map((st) => ({

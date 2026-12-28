@@ -8,6 +8,7 @@ import { getTextFromWAMessage, buildQuotedTargetMessage } from '../utils/waMessa
 import { downloadStickerBuffer, createDownloadContext, isValidWebpBuffer, tryDownloadMediaMessage } from '../utils/stickerDownload.js';
 import { sendAudioSticker, stampSoundStickerExif } from '../utils/audioSticker.js';
 import { extractStickerFromMessage } from '../utils/stickerExtract.js';
+import { stickerExifMetadata } from '../config/config.js';
 import fs from 'fs';
 import { writeFile } from 'fs/promises';
 import { logger } from '../utils/logger.js';
@@ -381,7 +382,7 @@ class StickerController {
         if (!noMetadata) {
             try {
                 const StickerExif = await getStickerExif();
-                const exif = new StickerExif({ pack: packName, author: authorName });
+                const exif = new StickerExif(stickerExifMetadata(packName, authorName));
                 stickerBuffer = await exif.add(stickerBuffer);
             } catch (metaErr) {
                 logger.warn(`Sticker metadata injection failed: ${metaErr?.message || metaErr}`);
@@ -1096,7 +1097,7 @@ class StickerController {
             let buffer = fs.readFileSync(outputPath);
             try {
                 const StickerExif = await getStickerExif();
-                const exif = new StickerExif({ pack: this.defaultPack, author: this.defaultAuthor });
+                const exif = new StickerExif(stickerExifMetadata(this.defaultPack, this.defaultAuthor));
                 buffer = await exif.add(buffer);
             } catch (metaErr) {
                 logger.warn(`RGB sticker metadata injection failed: ${metaErr.message}`);
