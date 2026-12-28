@@ -19,6 +19,13 @@ function parsePhoneList(value) {
         .filter(Boolean);
 }
 
+/** Default sticker-pack author/publisher, shown on the pack card. */
+export const DEFAULT_STICKER_PACK_AUTHOR = 'Created By Sassy Bot 🍃';
+
+export function stickerPackAuthor() {
+    return process.env.STICKER_PACK_AUTHOR?.trim() || DEFAULT_STICKER_PACK_AUTHOR;
+}
+
 export const config = {
     WHATSAPP_CHAT_ID: process.env.WHATSAPP_CHAT_ID || '',
     CHECK_INTERVAL: parseInt(process.env.CHECK_INTERVAL) || 180, // seconds
@@ -40,7 +47,7 @@ export const config = {
         ? process.env.STICKER_SOURCE_CHANNELS.split(',').map((c) => c.trim()).filter(Boolean)
         : [],
     STICKER_PACK_NAME: process.env.STICKER_PACK_NAME?.trim() || '',
-    STICKER_PACK_AUTHOR: process.env.STICKER_PACK_AUTHOR?.trim() || '',
+    STICKER_PACK_AUTHOR: stickerPackAuthor(),
     /** Parallel sticker download/send workers (1–8, default 3). */
     STICKER_FORWARD_CONCURRENCY: Math.max(1, Math.min(8, parseInt(process.env.STICKER_FORWARD_CONCURRENCY, 10) || 3)),
     STICKER_INTER_SEND_DELAY_MS: Math.max(50, parseInt(process.env.STICKER_INTER_SEND_DELAY_MS, 10) || 150),

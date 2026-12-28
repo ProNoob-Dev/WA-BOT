@@ -3,6 +3,7 @@ import { inflateRawSync } from 'node:zlib';
 import { downloadMediaMessage, normalizeMessageContent } from 'baileys';
 import { logger } from '../../utils/logger.js';
 import { buildQuotedTargetMessage, getContextInfo, safeSendMessage } from '../../utils/waMessage.js';
+import { stickerPackAuthor } from '../../config/config.js';
 
 const MAX_PACK_STICKERS = 60;
 const MAX_ENTRY_BYTES = 1024 * 1024;
@@ -104,6 +105,8 @@ export function buildRenamedStickerPack(packMessage, zip, name, publisher) {
     return {
         name,
         publisher,
+        // Also in description, so the credit shows on card/details.
+        description: publisher,
         cover: tray?.length ? tray : stickers[0].data,
         stickers: stickers.map((st) => ({
             data: st.data,
@@ -163,7 +166,7 @@ export async function handleTakeStickerPack(sock, chatId, args, originalMsg, dep
                 () => reject(new Error('sticker pack download timed out')), DOWNLOAD_TIMEOUT_MS
             )),
         ]);
-        const publisher = process.env.STICKER_PACK_AUTHOR?.trim() || 'Sassy Bot';
+        const publisher = stickerPackAuthor();
         const stickerPack = buildRenamedStickerPack(packMessage, zip, name, publisher);
         await sock.sendMessage(
             chatId,

@@ -13,6 +13,7 @@ import { sendAndDelete } from '../utils/autoDelete.js';
 import { extractPhoneNumber, isGroupMessage } from '../utils/permissions.js';
 import { getSafeSendOptions, safeSendMessage, plainSendMessage, editMessageText } from '../utils/waMessage.js';
 import { botTelemetry } from '../utils/botTelemetry.js';
+import { stickerPackAuthor } from '../config/config.js';
 
 import {
     handlePing,
@@ -506,7 +507,9 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
                 const ok = await sendStickerResiliently(sock, chatId, {
                     stickerPack: {
                         name,
-                        publisher: process.env.STICKER_PACK_AUTHOR?.trim() || 'Sassy Bot',
+                        publisher: stickerPackAuthor(),
+                        // Also in description, so the credit shows on card/details.
+                        description: stickerPackAuthor(),
                         cover: chunk[0].buffer,
                         stickers: chunk.map((st) => ({
                             data: st.buffer,

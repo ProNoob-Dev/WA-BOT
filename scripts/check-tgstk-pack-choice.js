@@ -1,6 +1,14 @@
 import assert from 'node:assert';
 import { parseTgStkChoice, parseTgStkCancel, chunkStickers, pendingTgStkChoices, pendingTgStkCancels } from '../src/controllers/CommandController.js';
 import { getTextFromWAMessage } from '../src/utils/waMessage.js';
+import { stickerPackAuthor, DEFAULT_STICKER_PACK_AUTHOR } from '../src/config/config.js';
+
+// Default pack author carries the leaf SassyBot credit (env may override)
+assert.equal(DEFAULT_STICKER_PACK_AUTHOR, 'Created By Sassy Bot 🍃');
+delete process.env.STICKER_PACK_AUTHOR;
+assert.equal(stickerPackAuthor(), 'Created By Sassy Bot 🍃');
+process.env.STICKER_PACK_AUTHOR = '  ';
+assert.equal(stickerPackAuthor(), 'Created By Sassy Bot 🍃', 'blank env falls back');
 
 // Text reply always works (iPhone buttons don't render)
 assert.equal(parseTgStkChoice('1'), 'pack');

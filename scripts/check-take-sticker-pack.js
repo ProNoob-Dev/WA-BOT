@@ -76,6 +76,7 @@ assert.ok(entries.get('b.webp').equals(webp('bbbb')), 'deflated entry round-trip
 const renamed = buildRenamedStickerPack(packMessage, zip, 'dashuDADDY', 'Sassy Bot');
 assert.equal(renamed.name, 'dashuDADDY');
 assert.equal(renamed.publisher, 'Sassy Bot', 'bot author, not DASHUBOSS');
+assert.equal(renamed.description, 'Sassy Bot', 'card subtitle carries the author');
 assert.ok(renamed.cover.equals(tray), 'tray icon kept as cover');
 assert.deepEqual(renamed.stickers.map((s) => s.data.toString('latin1').slice(-4)), ['bbbb', 'aaaa'],
     'metadata order preserved');
