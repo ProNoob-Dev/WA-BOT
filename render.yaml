@@ -24,8 +24,8 @@ services:
       - key: STICKER_SOURCE_CHANNELS
         sync: false
       - key: STICKER_PACK_NAME
-        value: Created By Sassy Bot 🤖
+        value: Created By Sassy Bot 🍁
       - key: STICKER_PACK_AUTHOR
-        value: ""
+        value: Created By Sassy Bot 🍁
       - key: ADMIN_TOKEN
         sync: false

@@ -50,7 +50,7 @@ MONGODB_URI=mongodb+srv://username:password@cluster.mongodb.net/?appName=telegra
 MONGODB_DB_NAME=telegramUdemy
 OWNER_NUMBERS=918830285258
 STICKER_TARGET_GROUPS=917887499710-1621848242@g.us
-STICKER_PACK_NAME=Created By Sassy Bot 🤖
+STICKER_PACK_NAME=Created By Sassy Bot 🍁
 CHECK_INTERVAL=180
 ADMIN_TOKEN=sassy123
 ```
@@ -114,7 +114,7 @@ koyeb service update whatsapp-bot \
   --env MONGODB_URI=@mongodb_uri \
   --env MONGODB_DB_NAME=telegramUdemy \
   --env OWNER_NUMBERS=@owner_numbers \
-  --env STICKER_PACK_NAME="Created By Sassy Bot 🤖" \
+  --env STICKER_PACK_NAME="Created By Sassy Bot 🍁" \
   --env CHECK_INTERVAL=180
 ```
 

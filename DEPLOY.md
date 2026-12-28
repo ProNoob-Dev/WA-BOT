@@ -45,7 +45,7 @@ OWNER_NUMBERS=918830285258
 MONGODB_URI=mongodb+srv://username:password@cluster.example.mongodb.net/?appName=telegramUdemy
 MONGODB_DB_NAME=telegramUdemy
 STICKER_TARGET_GROUPS=917887499710-1621848242@g.us
-STICKER_PACK_NAME=Created By Sassy Bot 🤖
+STICKER_PACK_NAME=Created By Sassy Bot 🍁
 STICKER_PACK_AUTHOR=
 CHECK_INTERVAL=180
 ```
@@ -147,7 +147,7 @@ docker run -d \
   -e MONGODB_URI="mongodb+srv://username:password@cluster.example.mongodb.net/?appName=telegramUdemy" \
   -e MONGODB_DB_NAME=telegramUdemy \
   -e STICKER_TARGET_GROUPS=917887499710-1621848242@g.us \
-  -e STICKER_PACK_NAME="Created By Sassy Bot 🤖" \
+  -e STICKER_PACK_NAME="Created By Sassy Bot 🍁" \
   whatsapp-bot
 ```
 

@@ -31,7 +31,7 @@ git push -u origin main
    MONGODB_URI=mongodb+srv://username:password@cluster.example.mongodb.net/?appName=telegramUdemy
    MONGODB_DB_NAME=telegramUdemy
    STICKER_TARGET_GROUPS=917887499710-1621848242@g.us
-   STICKER_PACK_NAME=Created By Sassy Bot 🤖
+   STICKER_PACK_NAME=Created By Sassy Bot 🍁
    STICKER_PACK_AUTHOR=
    ```
 

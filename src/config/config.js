@@ -20,21 +20,26 @@ function parsePhoneList(value) {
 }
 
 /** Default sticker-pack author/publisher, shown on the pack card. */
-export const DEFAULT_STICKER_PACK_AUTHOR = 'Created By Sassy Bot 🍃';
+export const DEFAULT_STICKER_PACK_AUTHOR = 'Created By Sassy Bot 🍁';
+
+/** Credit leaf is 🍁; normalize a stale 🍃 credit from old env/config. */
+function creditLeaf(s) {
+    return /created by sassy bot/i.test(s) ? s.replaceAll('🍃', '🍁') : s;
+}
 
 export function stickerPackAuthor() {
-    return process.env.STICKER_PACK_AUTHOR?.trim() || DEFAULT_STICKER_PACK_AUTHOR;
+    return creditLeaf(process.env.STICKER_PACK_AUTHOR?.trim() || DEFAULT_STICKER_PACK_AUTHOR);
 }
 
 /**
  * WhatsApp sticker details show "pack • author". Live env sets both to a
- * "Created By Sassy Bot" credit (pack 🍁, author 🍃), so the credit showed
- * twice on normal stickers and on stickers inside a pack. Collapse a
- * duplicated credit to one leaf line; distinct pack/author pass through.
+ * "Created By Sassy Bot 🍁" credit, so the credit showed twice on normal
+ * stickers and on stickers inside a pack. Collapse a duplicated credit
+ * to one line; distinct pack/author pass through.
  */
 export function stickerExifMetadata(pack = '', author = '') {
-    pack = String(pack || '').trim();
-    author = String(author || '').trim();
+    pack = creditLeaf(String(pack || '').trim());
+    author = creditLeaf(String(author || '').trim());
     const credit = (s) => /created by sassy bot/i.test(s);
     if (pack && author && (pack.toLowerCase() === author.toLowerCase()
         || (credit(pack) && credit(author)))) {
@@ -71,7 +76,7 @@ export const config = {
     STICKER_SOURCE_CHANNELS: process.env.STICKER_SOURCE_CHANNELS
         ? process.env.STICKER_SOURCE_CHANNELS.split(',').map((c) => c.trim()).filter(Boolean)
         : [],
-    STICKER_PACK_NAME: process.env.STICKER_PACK_NAME?.trim() || '',
+    STICKER_PACK_NAME: creditLeaf(process.env.STICKER_PACK_NAME?.trim() || ''),
     STICKER_PACK_AUTHOR: stickerPackAuthor(),
     /** Parallel sticker download/send workers (1–8, default 3). */
     STICKER_FORWARD_CONCURRENCY: Math.max(1, Math.min(8, parseInt(process.env.STICKER_FORWARD_CONCURRENCY, 10) || 3)),
