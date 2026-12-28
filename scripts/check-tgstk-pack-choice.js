@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { parseTgStkChoice, chunkStickers, pendingTgStkChoices } from '../src/controllers/CommandController.js';
+import { parseTgStkChoice, parseTgStkCancel, chunkStickers, pendingTgStkChoices, pendingTgStkCancels } from '../src/controllers/CommandController.js';
 import { getTextFromWAMessage } from '../src/utils/waMessage.js';
 
 // Text reply always works (iPhone buttons don't render)
@@ -27,4 +27,27 @@ assert.equal(getTextFromWAMessage({
 assert.equal(getTextFromWAMessage({ conversation: '1' }), '1');
 
 assert.ok(pendingTgStkChoices instanceof Map);
+assert.ok(pendingTgStkCancels instanceof Map);
+
+// Cancel button tap: id, label, and nothing else
+assert.equal(parseTgStkCancel('tgstop'), true);
+assert.equal(parseTgStkCancel('🛑 Cancel import'), true);
+assert.equal(parseTgStkCancel('cancel'), false);
+assert.equal(parseTgStkCancel('1'), false);
+
+// Native-flow tap text extraction (replyButtons): params id wins
+assert.equal(getTextFromWAMessage({
+    interactiveResponseMessage: {
+        body: { text: '🛑 Cancel import' },
+        nativeFlowResponseMessage: { name: 'quick_reply', paramsJson: JSON.stringify({ id: 'tgstop' }) },
+    },
+}), 'tgstop');
+assert.equal(getTextFromWAMessage({
+    interactiveResponseMessage: {
+        body: { text: '📦 Sticker pack' },
+        nativeFlowResponseMessage: { name: 'quick_reply', paramsJson: JSON.stringify({ id: '1' }) },
+    },
+}), '1');
 console.log('check-tgstk-pack-choice: OK');
+
+process.exit(0);

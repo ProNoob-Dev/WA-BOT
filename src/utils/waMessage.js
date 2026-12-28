@@ -120,6 +120,17 @@ export function getTextFromWAMessage(message) {
     if (c.buttonsResponseMessage?.selectedButtonId) {
         return c.buttonsResponseMessage.selectedButtonId;
     }
+    // Native-flow (replyButtons) taps: paramsJson carries the button id.
+    const flow = c.interactiveResponseMessage?.nativeFlowResponseMessage;
+    if (flow?.paramsJson) {
+        try {
+            const params = JSON.parse(flow.paramsJson);
+            if (typeof params?.id === 'string' && params.id) return params.id;
+        } catch { /* fall through to body text */ }
+    }
+    if (c.interactiveResponseMessage?.body?.text) {
+        return c.interactiveResponseMessage.body.text;
+    }
     return '';
 }
 

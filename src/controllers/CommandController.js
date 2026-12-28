@@ -33,6 +33,7 @@ import {
     handleEpicFree,
 } from './handlers/epicHandlers.js';
 import { handleNoSticker } from './handlers/noStickerHandlers.js';
+import { handleTakeStickerPack } from './handlers/takeStickerPackHandler.js';
 import { handleExport, handleExportOn, handleExportOff } from './handlers/exportHandlers.js';
 import { handleSkills, handleSkillsOn, handleSkillsOff } from './handlers/skillsHandlers.js';
 import {
@@ -247,6 +248,16 @@ export function parseTgStkChoice(text) {
     return null;
 }
 
+// Cancel button under the /tgstk progress message. Progress edits are
+// text-only, so the button is its own message; iPhone shows no button,
+// hence /tgstop stays in every progress frame as the text fallback.
+export const pendingTgStkCancels = new Map();
+
+export function parseTgStkCancel(text) {
+    return ['tgstop', 'cancel import', '🛑 cancel import']
+        .includes(String(text || '').trim().toLowerCase());
+}
+
 export function chunkStickers(stickers, size = 30) {
     const out = [];
     for (let i = 0; i < stickers.length; i += size) out.push(stickers.slice(i, i + size));
@@ -340,6 +351,7 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
     }
 
     let statusMsg = null;
+    let cancelMsg = null;
     const abortController = new AbortController();
     const { signal } = abortController;
     const chatKey = String(chatId);
@@ -379,6 +391,20 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
         statusMsg = await safeSendMessage(sock, chatId, {
             text: `🎭 *Importing Telegram Stickers*\n\n📡 Fetching pack: *${packName}*…\n_Send /tgstop to cancel._`,
         }, quotedMessage);
+
+        pendingTgStkCancels.set(chatKey, { senderJid });
+        try {
+            cancelMsg = await sock.sendMessage(chatId, {
+                replyButtons: {
+                    body: 'Import chal raha hai. Rokna hai to cancel dabao.',
+                    footer: 'iPhone par button na dikhe to /tgstop type karo',
+                    buttons: [{ id: 'tgstop', text: '🛑 Cancel import' }],
+                },
+            }, statusMsg ? { quoted: statusMsg } : {});
+        } catch (err) {
+            // Progress text already carries /tgstop — button is a shortcut.
+            logger.warn(`TG stk cancel button failed, /tgstop fallback: ${err?.message || err}`);
+        }
 
         const pack = await telegramStickerService.getStickerSet(packName);
         const total = pack.stickers?.length || 0;
@@ -623,6 +649,11 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
         // resumes instead of starting over.
         importProgress.flush();
         activeImports.delete(chatKey);
+        pendingTgStkCancels.delete(chatKey);
+        if (cancelMsg?.key) {
+            // Import is over — remove the now-stale cancel button.
+            try { await sock.sendMessage(chatId, { delete: cancelMsg.key }); } catch { /* best-effort */ }
+        }
     }
 }
 
@@ -1047,6 +1078,7 @@ export const COMMAND_HANDLERS = {
             void safeSendMessage(sock, chatId, { text: '⚠️ Failed to generate RGB sticker.' }, originalMsg);
         });
     },
+    take: ({ sock, chatId, args, originalMsg }) => handleTakeStickerPack(sock, chatId, args, originalMsg),
     tgstickers: async ({ sock, chatId, senderJid, args, originalMsg, ctx }) => {
         const groupManager = ctx?.groupManager;
         if (groupManager && isGroupMessage(chatId)) {
@@ -1345,9 +1377,29 @@ class CommandController {
         return Boolean(pending && pending.expiresAt > Date.now());
     }
 
+    hasPendingTgStkCancel(chatId) {
+        return pendingTgStkCancels.has(String(chatId)) && isImportActive(chatId);
+    }
+
     async tryHandlePendingInput(sock, chatId, messageText, senderJid, originalMsg = null) {
         if (messageText?.trim()?.startsWith('/')) {
             return false;
+        }
+
+        // /tgstk cancel button tap. Only whoever started the import may
+        // cancel from the button; admins can always type /tgstop.
+        const tgCancel = pendingTgStkCancels.get(String(chatId));
+        if (tgCancel && parseTgStkCancel(messageText)) {
+            const sameSender = !tgCancel.senderJid || !senderJid
+                || extractPhoneNumber(tgCancel.senderJid) === extractPhoneNumber(senderJid)
+                || String(tgCancel.senderJid) === String(senderJid);
+            if (sameSender) {
+                const stopped = abortImport(chatId);
+                await safeSendMessage(sock, chatId, {
+                    text: stopped ? '🛑 *Import cancelled.*' : 'ℹ️ No active import to cancel.',
+                }, originalMsg);
+                return true;
+            }
         }
 
         // /tgstk choice: button tap (text = button label/id) or plain 1/2.

@@ -139,6 +139,13 @@ export const COMMAND_REGISTRY = [
         help: 'Animated rainbow/RGB text sticker — `/rgb Your Text`',
     },
     {
+        names: ['/take'],
+        key: 'take',
+        scope: 'any',
+        role: 'anyone',
+        help: 'Take a sticker pack with your name — reply to a pack with `.take <name>`',
+    },
+    {
         names: ['/tgstickers', '/tgsticker', '/tgstk'],
         key: 'tgstickers',
         scope: 'any',
@@ -1063,7 +1070,7 @@ export const HELP_CATEGORY = {
     insta: 'media', tw: 'media', toimg: 'media',
 
     // Stickers
-    sticker: 'sticker', steal: 'sticker', rgb: 'sticker', astk: 'sticker', tgstickers: 'sticker', tgstop: 'sticker', tgstickeron: 'sticker', tgstickeroff: 'sticker',
+    sticker: 'sticker', steal: 'sticker', take: 'sticker', rgb: 'sticker', astk: 'sticker', tgstickers: 'sticker', tgstop: 'sticker', tgstickeron: 'sticker', tgstickeroff: 'sticker',
 
     // Markets
     tradenow: 'trade', swing: 'trade', expiry: 'trade', tradelert: 'trade', index: 'trade', scalp: 'trade', sweep: 'trade',

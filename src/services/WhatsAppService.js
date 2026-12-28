@@ -390,6 +390,15 @@ class WhatsAppService {
                     if (result?.key?.id && content && !content.delete) {
                         groupMessageTracker.trackOutgoingSend(jid, result, content);
                     }
+                    // Cache bot-sent messages too, so replying to a pack the
+                    // bot sent still finds its media fields for `.take`.
+                    if (result?.key?.id && result?.message) {
+                        if (this._messageCache.size >= this._messageCacheMax) {
+                            const oldest = this._messageCache.keys().next().value;
+                            if (oldest) this._messageCache.delete(oldest);
+                        }
+                        this._messageCache.set(`${jid}:${result.key.id}`, result.message);
+                    }
                     // Remember stickers the bot itself sent so /nosticker
                     // moderation never warns on bot output (the owner's
                     // manual stickers share the bot number and do count).
@@ -858,7 +867,7 @@ class WhatsAppService {
             'templateButtonReplyMessage', 'buttonsResponseMessage', 'interactiveResponseMessage',
             'listMessage', 'viewOnceMessage', 'viewOnceMessageV2',
             'viewOnceMessageV2Extension',
-            'ephemeralMessage', 'documentWithCaptionMessage',
+            'ephemeralMessage', 'documentWithCaptionMessage', 'stickerPackMessage',
         ];
         
         const hasActualContent = msgKeys.some(key => contentTypes.includes(key));
@@ -945,9 +954,12 @@ class WhatsAppService {
         // Owner shares the bot number: his 1/2 (or button tap) answering a
         // pending /tgstk choice is fromMe but must not be dropped.
         const tgChoiceReply = msg.key.fromMe && !selfChat
-            && this.commandController?.hasPendingTgStkChoice?.(chatId)
-            && ['1', '2', 'pack', 'normal', '📦 sticker pack', '🎭 normal stickers']
-                .includes((messageTextPreview || '').trim().toLowerCase());
+            && ((this.commandController?.hasPendingTgStkChoice?.(chatId)
+                && ['1', '2', 'pack', 'normal', '📦 sticker pack', '🎭 normal stickers']
+                    .includes((messageTextPreview || '').trim().toLowerCase()))
+                || (this.commandController?.hasPendingTgStkCancel?.(chatId)
+                    && ['tgstop', 'cancel import', '🛑 cancel import']
+                        .includes((messageTextPreview || '').trim().toLowerCase())));
         if (msg.key.fromMe && !selfChat && !isCommandMessage && !tgChoiceReply) {
             return;
         }
