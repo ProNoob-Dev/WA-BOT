@@ -527,6 +527,42 @@ class StickerForwarder {
         return { targets, sent, failed };
     }
 
+    /**
+     * Send finished sticker packs to the sticker-on groups, excluding origin.
+     * Sequential: a pack upload is heavy, and cancel must stop the rest.
+     * @returns {Promise<{ targets: string[], sent: number, failed: number }>}
+     */
+    async broadcastStickerPacks(sock, packs, { signal, exclude = [], gapMs = 500 } = {}) {
+        const skip = new Set(exclude);
+        const targets = (await this._resolveTargetGroupIds()).filter((t) => !skip.has(t));
+        if (!targets.length || !packs?.length || signal?.aborted) {
+            return { targets: [], sent: 0, failed: 0 };
+        }
+        let sent = 0;
+        let failed = 0;
+        for (const pack of packs) {
+            for (const target of targets) {
+                if (signal?.aborted) break;
+                try {
+                    await sock.sendMessage(target, { stickerPack: pack }, {
+                        ephemeralExpiration: 86400,
+                        mediaUploadTimeoutMs: 90000,
+                    });
+                    sent++;
+                    this.countSent++;
+                } catch (err) {
+                    failed++;
+                    this.countErrors++;
+                    logger.warn(`Sticker pack broadcast to ${target} failed: ${err?.message || err}`);
+                }
+                if (gapMs) await new Promise((r) => setTimeout(r, gapMs));
+            }
+            if (signal?.aborted) break;
+        }
+        logger.info(`📤 Broadcast ${packs.length} sticker pack(s) → ${targets.length} group(s): ${sent} sent, ${failed} failed`);
+        return { targets, sent, failed };
+    }
+
     getStats() {
         return {
             sent: this.countSent,

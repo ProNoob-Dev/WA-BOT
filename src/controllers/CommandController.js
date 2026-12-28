@@ -500,24 +500,27 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
             // WhatsApp sticker pack (View sticker pack), split at 30 like
             // other bots do — 119 stickers become 4 packs.
             const chunks = chunkStickers(stickers, 30);
+            const sentPacks = [];
             for (let ci = 0; ci < chunks.length; ci++) {
                 if (signal.aborted) break;
                 const chunk = chunks[ci];
                 const name = (pack.title || packName) + (chunks.length > 1 ? ` ${ci + 1}` : '');
+                const stickerPack = {
+                    name,
+                    publisher: stickerPackAuthor(),
+                    // Also in description, so the credit shows on card/details.
+                    description: stickerPackAuthor(),
+                    cover: chunk[0].buffer,
+                    stickers: chunk.map((st) => ({
+                        data: st.buffer,
+                        emojis: st.emoji ? [st.emoji] : [],
+                    })),
+                };
                 const ok = await sendStickerResiliently(sock, chatId, {
-                    stickerPack: {
-                        name,
-                        publisher: stickerPackAuthor(),
-                        // Also in description, so the credit shows on card/details.
-                        description: stickerPackAuthor(),
-                        cover: chunk[0].buffer,
-                        stickers: chunk.map((st) => ({
-                            data: st.buffer,
-                            emojis: st.emoji ? [st.emoji] : [],
-                        })),
-                    },
+                    stickerPack,
                 }, quotedMessage, getSock, signal);
                 if (ok) {
+                    sentPacks.push(stickerPack);
                     sent += chunk.length;
                     animatedSent += chunk.filter((st) => st.isAnimated).length;
                     for (const st of chunk) importProgress.markDone(chatId, packName, st.index);
@@ -533,13 +536,35 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
             const totalDeliveredPack = resumeCount + sent;
             if (totalDeliveredPack >= total) importProgress.clear(chatId, packName);
             importProgress.flush();
+            // Auto-forward the finished pack(s) to sticker-on groups, like
+            // normal mode does with loose stickers. Cancel stops forwarding.
+            let packBroadcast = null;
+            if (!signal.aborted && stickerForwarder?.broadcastStickerPacks && sentPacks.length) {
+                try {
+                    await updateProgress(
+                        `🎭 *${pack.title || packName}*\n\n✅ Pack sent here\n📤 Forwarding pack to sticker group(s)…`,
+                        { force: true }
+                    );
+                    packBroadcast = await stickerForwarder.broadcastStickerPacks(
+                        sock, sentPacks, { signal, exclude: [chatId] }
+                    );
+                } catch (err) {
+                    logger.warn(`Sticker pack broadcast failed: ${err?.message || err}`);
+                }
+            }
             await updateProgress(
-                `✅ *${pack.title || packName}* — ${chunks.length} sticker pack(s) sent, ${sent} sticker(s)` +
-                (sendFailed ? `\n❌ ${sendFailed} failed` : '') +
-                `\n_Pack: ${totalDeliveredPack}/${total} stickers sent_`,
+                (signal.aborted
+                    ? `🛑 *Import cancelled.*\n_${totalDeliveredPack}/${total} done so far — run the same command to resume._`
+                    : `✅ *${pack.title || packName}* — ${sentPacks.length} sticker pack(s) sent, ${sent} sticker(s)` +
+                      (sendFailed ? `\n❌ ${sendFailed} failed` : '') +
+                      (packBroadcast?.sent
+                          ? `\n📤 Forwarded ${packBroadcast.sent} pack(s) to ${packBroadcast.targets.length} sticker group(s)` +
+                            (packBroadcast.failed ? `, ${packBroadcast.failed} failed` : '')
+                          : '') +
+                      `\n_Pack: ${totalDeliveredPack}/${total} stickers sent_`),
                 { force: true }
             );
-            logger.info(`TG sticker pack (pack mode) imported: ${packName} — ${sent} sent in ${chunks.length} pack(s), ${sendFailed} failed`);
+            logger.info(`TG sticker pack (pack mode) imported: ${packName} — ${sent} sent in ${sentPacks.length} pack(s), ${sendFailed} failed, forwarded ${packBroadcast?.sent || 0}`);
             return;
         }
         // Sends are network-bound (upload), so run a few at once instead of

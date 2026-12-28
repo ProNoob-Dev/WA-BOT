@@ -2,6 +2,7 @@ import assert from 'node:assert';
 import { parseTgStkChoice, parseTgStkCancel, chunkStickers, pendingTgStkChoices, pendingTgStkCancels } from '../src/controllers/CommandController.js';
 import { getTextFromWAMessage } from '../src/utils/waMessage.js';
 import { stickerPackAuthor, DEFAULT_STICKER_PACK_AUTHOR } from '../src/config/config.js';
+import StickerForwarder from '../src/services/StickerForwarder.js';
 
 // Default pack author carries the leaf SassyBot credit (env may override)
 assert.equal(DEFAULT_STICKER_PACK_AUTHOR, 'Created By Sassy Bot 🍃');
@@ -56,6 +57,31 @@ assert.equal(getTextFromWAMessage({
         nativeFlowResponseMessage: { name: 'quick_reply', paramsJson: JSON.stringify({ id: '1' }) },
     },
 }), '1');
+// Pack auto-forward: sticker-on groups only, origin excluded, cancel stops
+{
+    const fwd = new StickerForwarder({ envTargetGroups: ['origin@g.us', 'a@g.us', 'b@g.us'] });
+    const calls = [];
+    const sock = { sendMessage: async (jid, content) => { calls.push([jid, content]); } };
+    const packs = [{ name: 'P 1', stickers: [] }, { name: 'P 2', stickers: [] }];
+    const r = await fwd.broadcastStickerPacks(sock, packs, { exclude: ['origin@g.us'], gapMs: 0 });
+    assert.deepEqual(r.targets, ['a@g.us', 'b@g.us']);
+    assert.equal(r.sent, 4);
+    assert.equal(r.failed, 0);
+    assert.ok(calls.every(([, c]) => c.stickerPack), 'pack content, not loose stickers');
+    assert.ok(!calls.some(([jid]) => jid === 'origin@g.us'), 'origin excluded');
+
+    const ac = new AbortController();
+    let n = 0;
+    const sock2 = { sendMessage: async () => { n++; ac.abort(); } };
+    const r2 = await fwd.broadcastStickerPacks(sock2, packs, { signal: ac.signal, exclude: ['origin@g.us'], gapMs: 0 });
+    assert.equal(n, 1, 'cancel stops remaining forwards');
+    assert.equal(r2.sent, 1);
+
+    const ac3 = new AbortController(); ac3.abort();
+    const r3 = await fwd.broadcastStickerPacks(sock, packs, { signal: ac3.signal, gapMs: 0 });
+    assert.equal(r3.sent, 0, 'already cancelled sends nothing');
+}
+
 console.log('check-tgstk-pack-choice: OK');
 
 process.exit(0);
