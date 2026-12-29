@@ -8,7 +8,9 @@ import { sendTextWithLinkPreview } from '../../utils/linkPreview.js';
 import { extractPhoneNumber, normalizePhoneNumber } from '../../utils/permissions.js';
 import { scheduleAutoDelete, AUTO_DELETE_2_MIN } from '../../utils/autoDelete.js';
 import {
+    buildParticipantLookup,
     DEFAULT_HEADER_TEMPLATE,
+    findParticipantInLookup,
     formatWelcomeStatus,
     isValidParticipantJid,
     mentionDisplayToken,
@@ -124,6 +126,40 @@ function shouldSendWelcome(groupId, memberJid) {
 }
 
 /**
+ * Per-join-event welcome context: group metadata is fetched once (lazily, on
+ * the first joiner who needs it) and reused for the member filter, group
+ * name and mention identity of every joiner in the event. Previously each
+ * joiner fetched metadata 3× and rescanned all participants twice, i.e.
+ * O(joiners × participants) in big groups. The member-key Set and participant
+ * lookup Map are likewise built once from that single fetch.
+ */
+function createWelcomeEventContext(sock, groupManager, groupId) {
+    return {
+        sock,
+        groupManager,
+        groupId,
+        metaLoaded: false,
+        meta: null,
+        metaError: null,
+        memberKeys: null,
+        participantLookup: null,
+    };
+}
+
+/** Fetch metadata at most once per event; a failure is cached and re-reported by each caller. */
+async function loadWelcomeMeta(event) {
+    if (!event.metaLoaded) {
+        event.metaLoaded = true;
+        try {
+            event.meta = await getGroupMeta(event.sock, event.groupId, event.groupManager);
+        } catch (err) {
+            event.metaError = err;
+        }
+    }
+    return event;
+}
+
+/**
  * Find the group's own participant record for a joiner, so the welcome can show a
  * phone number and tag both its addressing forms.
  *
@@ -134,34 +170,29 @@ function shouldSendWelcome(groupId, memberJid) {
  *
  * @returns {Promise<{ displayJid: string, phoneJid: string, lidJid: string, mentions: string[] }>}
  */
-async function resolveWelcomeMentionIdentity(sock, groupId, memberJid, groupManager = null) {
+async function resolveWelcomeMentionIdentity(sock, groupId, memberJid, groupManager = null, event = null) {
     const normalized = normalizeParticipantEntry(memberJid);
     if (!normalized) {
         return resolveMentionIdentity('');
     }
 
     try {
-        const meta = await getGroupMeta(sock, groupId, groupManager);
-        const targetPhone = extractPhoneNumber(normalized);
-        for (const p of meta.participants || []) {
-            const candidates = [
-                normalizeParticipantEntry(p.id),
-                normalizeParticipantEntry(p.lid),
-                normalizeParticipantEntry(p.phoneNumber),
-            ].filter(Boolean);
-
-            const sameJid = candidates.includes(normalized);
-            const samePhone =
-                targetPhone && candidates.some((c) => extractPhoneNumber(c) === targetPhone);
-            if (sameJid || samePhone) {
-                const identity = resolveMentionIdentity(p);
-                // The event's own JID may carry a form the metadata record lacks.
-                if (identity.displayJid) {
-                    return {
-                        ...identity,
-                        mentions: [...new Set([...identity.mentions, normalized])],
-                    };
-                }
+        const ctx = await loadWelcomeMeta(event || createWelcomeEventContext(sock, groupManager, groupId));
+        if (ctx.metaError) {
+            throw ctx.metaError;
+        }
+        if (!ctx.participantLookup) {
+            ctx.participantLookup = buildParticipantLookup(ctx.meta.participants || []);
+        }
+        const p = findParticipantInLookup(ctx.participantLookup, normalized);
+        if (p) {
+            const identity = resolveMentionIdentity(p);
+            // The event's own JID may carry a form the metadata record lacks.
+            if (identity.displayJid) {
+                return {
+                    ...identity,
+                    mentions: [...new Set([...identity.mentions, normalized])],
+                };
             }
         }
     } catch (err) {
@@ -181,13 +212,14 @@ async function captureWelcomeBaseline(sock, groupId) {
     return { keys };
 }
 
-async function sendWelcomeForMember(sock, groupManager, groupId, rawParticipant, config) {
+async function sendWelcomeForMember(sock, groupManager, groupId, rawParticipant, config, event = null) {
     const memberJid = normalizeParticipantEntry(rawParticipant);
     if (!memberJid || !isValidParticipantJid(memberJid) || isBotAccountJid(sock, memberJid)) {
         return;
     }
 
-    const [verified] = await filterCurrentGroupMembers(sock, groupId, [rawParticipant], groupManager);
+    const ctx = event || createWelcomeEventContext(sock, groupManager, groupId);
+    const [verified] = await filterCurrentGroupMembers(sock, groupId, [rawParticipant], groupManager, ctx);
     if (!verified) {
         logger.debug(`Welcome skipped — ${memberJid} is not in ${groupId}`);
         return;
@@ -206,13 +238,17 @@ async function sendWelcomeForMember(sock, groupManager, groupId, rawParticipant,
 
     let groupName = config.group_name || 'this group';
     try {
-        const meta = await groupManager.getGroupMetadataCached(sock, groupId);
+        // Metadata already fetched once for this event by the member filter above.
+        const { meta, metaError } = await loadWelcomeMeta(ctx);
+        if (metaError) {
+            throw metaError;
+        }
         groupName = meta.subject || groupName;
     } catch (err) {
         logger.warn(`Welcome: could not fetch group name for ${groupId}: ${describeError(err)}`);
     }
 
-    const identity = await resolveWelcomeMentionIdentity(sock, groupId, memberJid, groupManager);
+    const identity = await resolveWelcomeMentionIdentity(sock, groupId, memberJid, groupManager, ctx);
     if (!isValidParticipantJid(identity.displayJid)) {
         logger.debug(`Welcome skipped — invalid mention JID for ${groupId}`);
         return;
@@ -255,9 +291,11 @@ export async function handleParticipantJoin(sock, groupId, participants, { group
     }
 
     const unique = dedupeParticipantRecords(participants);
+    // One metadata fetch + participant index for the whole join event.
+    const event = createWelcomeEventContext(sock, groupManager, groupId);
     for (const entry of unique) {
         try {
-            await sendWelcomeForMember(sock, groupManager, groupId, entry, config);
+            await sendWelcomeForMember(sock, groupManager, groupId, entry, config, event);
         } catch (err) {
             logger.error(`Welcome failed for ${groupId}: ${describeError(err)}`);
         }
@@ -273,20 +311,21 @@ export function cancelPendingWelcome(groupId) {
     pendingWelcomeJobs.delete(groupId);
 }
 
-async function filterCurrentGroupMembers(sock, groupId, entries, groupManager = null) {
+async function filterCurrentGroupMembers(sock, groupId, entries, groupManager = null, event = null) {
     if (!entries?.length) {
         return [];
     }
 
-    let meta;
-    try {
-        meta = await getGroupMeta(sock, groupId, groupManager);
-    } catch (err) {
-        logger.warn(`Welcome member filter failed for ${groupId}: ${describeError(err)}`);
+    const ctx = await loadWelcomeMeta(event || createWelcomeEventContext(sock, groupManager, groupId));
+    if (ctx.metaError) {
+        logger.warn(`Welcome member filter failed for ${groupId}: ${describeError(ctx.metaError)}`);
         return [];
     }
 
-    const memberKeys = groupParticipantSnapshot.buildMemberKeySet(meta.participants || []);
+    if (!ctx.memberKeys) {
+        ctx.memberKeys = groupParticipantSnapshot.buildMemberKeySet(ctx.meta.participants || []);
+    }
+    const memberKeys = ctx.memberKeys;
     const verified = [];
 
     for (const entry of entries) {

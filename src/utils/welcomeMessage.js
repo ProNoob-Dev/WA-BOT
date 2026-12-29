@@ -212,6 +212,60 @@ export function indexParticipantsByDigits(participants) {
 }
 
 /**
+ * Index participants for O(1) joiner lookup instead of scanning the whole
+ * group per joiner. Keys mirror the old linear scan exactly: a participant
+ * matches when any of its normalized id / lid / phoneNumber forms equals the
+ * joiner JID, or shares its digit part (extractPhoneNumber semantics — the
+ * part before '@', so a @lid digit string can match a phone digit string).
+ * First participant in list order wins per key, and the stored index lets
+ * findParticipantInLookup keep that first-match order across both key kinds.
+ *
+ * @param {Array<object>} participants
+ * @returns {Map<string, { participant: object, index: number }>}
+ */
+export function buildParticipantLookup(participants) {
+    const lookup = new Map();
+    let index = 0;
+    for (const p of participants || []) {
+        const candidates = [
+            normalizeParticipantEntry(p.id),
+            normalizeParticipantEntry(p.lid),
+            normalizeParticipantEntry(p.phoneNumber),
+        ].filter(Boolean);
+        for (const candidate of candidates) {
+            for (const key of [`j:${candidate}`, `p:${candidate.split('@')[0]}`]) {
+                if (!lookup.has(key)) {
+                    lookup.set(key, { participant: p, index });
+                }
+            }
+        }
+        index += 1;
+    }
+    return lookup;
+}
+
+/**
+ * @param {Map<string, { participant: object, index: number }>} lookup
+ * @param {string} normalizedJid joiner JID, already normalizeParticipantEntry'd
+ * @returns {object|null} first matching participant in list order, as the old scan returned
+ */
+export function findParticipantInLookup(lookup, normalizedJid) {
+    if (!lookup || !normalizedJid) {
+        return null;
+    }
+    const byJid = lookup.get(`j:${normalizedJid}`);
+    const digits = normalizedJid.split('@')[0].split(':')[0];
+    const byDigits = digits ? lookup.get(`p:${digits}`) : undefined;
+    if (!byJid) {
+        return byDigits?.participant ?? null;
+    }
+    if (!byDigits) {
+        return byJid.participant;
+    }
+    return (byJid.index <= byDigits.index ? byJid : byDigits).participant;
+}
+
+/**
  * @param {string} customPart
  * @param {string} groupName
  * @param {string|object} member participant record, or the JID to display

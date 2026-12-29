@@ -31,6 +31,8 @@ import os from 'os';
 import crypto from 'crypto';
 import zlib from 'zlib';
 import { execFile, spawn } from 'child_process';
+import http from 'http';
+import https from 'https';
 import { promisify } from 'util';
 import { createRequire } from 'module';
 import { createCanvas } from '@napi-rs/canvas';
@@ -58,6 +60,119 @@ const CONVERT_CONCURRENCY = (() => {
 })();
 const STICKER_SIZE = 512;            // WhatsApp stickers are 512×512
 const MAX_ANIM_SECONDS = 6;          // Cap animation length
+
+/* ─── Caches ───
+ * A repeat import of the same pack used to redo every step per sticker:
+ * getFile API call + download + Lottie raster + ffmpeg encode (~1.4s for a
+ * typical animated sticker). The converted result is deterministic for a
+ * given Telegram file + EXIF pack/author, so cache the final stamped buffer
+ * keyed by file_unique_id (stable across bots; file_id fallback) and skip
+ * straight to sending. In-memory only: a restart clears it, which also means
+ * encoder/ladder changes can never serve stale output. Set
+ * STICKER_CACHE_MB=0 to disable, or lower it on a memory-tight host.
+ */
+const CONVERTED_CACHE_MAX_BYTES = (() => {
+    const raw = (process.env.STICKER_CACHE_MB || '').trim();
+    const mb = raw ? Number(raw) : NaN;
+    return Number.isFinite(mb) && mb >= 0
+        ? Math.min(512, mb) * 1024 * 1024
+        : 64 * 1024 * 1024;
+})();
+// Telegram file links stay valid for at least an hour; 30 min keeps a wide
+// safety margin, and a 404 on download evicts + re-resolves once anyway.
+const FILE_PATH_CACHE_TTL_MS = 30 * 60 * 1000;
+const FILE_PATH_CACHE_MAX = 1024;
+// The controller fetches the pack (for counts/progress) and then
+// fetchAndConvertPack fetched it again seconds later. 30s covers that gap
+// and back-to-back re-imports without serving a stale pack for long.
+const STICKER_SET_CACHE_TTL_MS = 30 * 1000;
+const STICKER_SET_CACHE_MAX = 64;
+
+// Two Telegram requests per sticker (getFile + download); without keep-alive
+// each pays a fresh TLS handshake to api.telegram.org.
+const TG_HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 32 });
+const TG_HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 32 });
+const TG_AXIOS_OPTS = { httpAgent: TG_HTTP_AGENT, httpsAgent: TG_HTTPS_AGENT };
+
+/** Byte-capped LRU for converted sticker buffers (entry = { buffer, ... }). */
+export class ByteLruCache {
+    constructor(maxBytes) {
+        this.maxBytes = Math.max(0, maxBytes);
+        this.map = new Map();   // insertion order = least-recently-used first
+        this.bytes = 0;
+    }
+
+    get(key) {
+        const entry = this.map.get(key);
+        if (!entry) return undefined;
+        this.map.delete(key);   // touch: now most-recently-used
+        this.map.set(key, entry);
+        return entry;
+    }
+
+    set(key, entry) {
+        const size = entry?.buffer?.length || 0;
+        if (!this.maxBytes || !size || size > this.maxBytes) return false;
+        const old = this.map.get(key);
+        if (old) {
+            this.bytes -= old.buffer.length;
+            this.map.delete(key);
+        }
+        while (this.bytes + size > this.maxBytes) {
+            const [lruKey, lruEntry] = this.map.entries().next().value;
+            this.map.delete(lruKey);
+            this.bytes -= lruEntry.buffer.length;
+        }
+        this.map.set(key, entry);
+        this.bytes += size;
+        return true;
+    }
+
+    delete(key) {
+        const old = this.map.get(key);
+        if (!old) return false;
+        this.bytes -= old.buffer.length;
+        return this.map.delete(key);
+    }
+
+    clear() {
+        this.map.clear();
+        this.bytes = 0;
+    }
+
+    get size() { return this.map.size; }
+}
+
+// Module-level like conversionGate: the cache must be shared across chats /
+// concurrent imports, not per-import.
+const convertedCache = new ByteLruCache(CONVERTED_CACHE_MAX_BYTES);
+// key → Promise<entry> for conversions already running, so the same sticker
+// requested twice at once (duplicate in a pack, two chats importing the same
+// pack) is downloaded + encoded once, not once per requester.
+const convertedInflight = new Map();
+const filePathCache = new Map();    // file_id → { filePath, url, expiresAt }
+const stickerSetCache = new Map();  // packName → { pack, expiresAt }
+const stickerSetInflight = new Map();
+
+// sharp / wa-sticker-formatter were dynamically imported per sticker —
+// including on the TGS hot path, where sharp is only needed if encoding
+// fails. Load each once, lazily, and only where actually used.
+let sharpPromise = null;
+function loadSharp() {
+    if (!sharpPromise) {
+        sharpPromise = import('sharp').then((m) => m.default);
+        sharpPromise.catch(() => { sharpPromise = null; });
+    }
+    return sharpPromise;
+}
+let stickerFormatterPromise = null;
+function loadStickerFormatter() {
+    if (!stickerFormatterPromise) {
+        stickerFormatterPromise = import('wa-sticker-formatter').then((m) => m.default);
+        stickerFormatterPromise.catch(() => { stickerFormatterPromise = null; });
+    }
+    return stickerFormatterPromise;
+}
 
 /**
  * Encoder ladder for animated WebP, tried in order until the output fits
@@ -162,19 +277,40 @@ class TelegramStickerService {
         return null;
     }
 
-    /** Fetch sticker set metadata from Telegram Bot API. */
+    /** Fetch sticker set metadata from Telegram Bot API (30s TTL cache). */
     async getStickerSet(packName) {
         if (!this.isConfigured) {
             throw new Error('Telegram Bot token not configured. Set TELEGRAM_BOT_TOKEN in .env');
         }
 
-        const url = `${TG_API}/bot${this.token}/getStickerSet?name=${encodeURIComponent(packName)}`;
-        const res = await axios.get(url, { timeout: 15000 });
+        const cached = stickerSetCache.get(packName);
+        if (cached && cached.expiresAt > Date.now()) return cached.pack;
+        if (cached) stickerSetCache.delete(packName);
 
-        if (!res.data?.ok) {
-            throw new Error(`Telegram API: ${res.data?.description || 'Unknown error'}`);
+        // Concurrent callers for the same pack share one API request. The
+        // returned pack object is shared too — callers must not mutate it
+        // (the controller and fetchAndConvertPack only read it).
+        let pending = stickerSetInflight.get(packName);
+        if (!pending) {
+            pending = (async () => {
+                const url = `${TG_API}/bot${this.token}/getStickerSet?name=${encodeURIComponent(packName)}`;
+                const res = await axios.get(url, { timeout: 15000, ...TG_AXIOS_OPTS });
+                if (!res.data?.ok) {
+                    throw new Error(`Telegram API: ${res.data?.description || 'Unknown error'}`);
+                }
+                const pack = res.data.result;
+                stickerSetCache.set(packName, { pack, expiresAt: Date.now() + STICKER_SET_CACHE_TTL_MS });
+                while (stickerSetCache.size > STICKER_SET_CACHE_MAX) {
+                    stickerSetCache.delete(stickerSetCache.keys().next().value);
+                }
+                return pack;
+            })();
+            stickerSetInflight.set(packName, pending);
+            pending.catch(() => {}).finally(() => {
+                if (stickerSetInflight.get(packName) === pending) stickerSetInflight.delete(packName);
+            });
         }
-        return res.data.result;
+        return pending;
     }
 
     /**
@@ -215,18 +351,32 @@ class TelegramStickerService {
 
     /** Get the download URL and remote file path for a sticker by file_id. */
     async getFile(fileId) {
+        const cached = filePathCache.get(fileId);
+        if (cached && cached.expiresAt > Date.now()) {
+            filePathCache.delete(fileId);   // LRU touch
+            filePathCache.set(fileId, cached);
+            return { filePath: cached.filePath, url: cached.url };
+        }
+        if (cached) filePathCache.delete(fileId);
+
         const url = `${TG_API}/bot${this.token}/getFile?file_id=${encodeURIComponent(fileId)}`;
-        const res = await axios.get(url, { timeout: 10000 });
+        const res = await axios.get(url, { timeout: 10000, ...TG_AXIOS_OPTS });
 
         if (!res.data?.ok) {
             throw new Error(`getFile failed: ${res.data?.description || 'unknown'}`);
         }
 
         const filePath = res.data.result.file_path;
-        return {
+        const entry = {
             filePath,
             url: `https://api.telegram.org/file/bot${this.token}/${filePath}`,
+            expiresAt: Date.now() + FILE_PATH_CACHE_TTL_MS,
         };
+        filePathCache.set(fileId, entry);
+        while (filePathCache.size > FILE_PATH_CACHE_MAX) {
+            filePathCache.delete(filePathCache.keys().next().value);
+        }
+        return { filePath: entry.filePath, url: entry.url };
     }
 
     /** Download a sticker file to a temp path. */
@@ -236,11 +386,26 @@ class TelegramStickerService {
         const isVideo = sticker.is_video || false;
         const emoji = sticker.emoji || '❓';
 
-        const { filePath, url: fileUrl } = await this.getFile(fileId);
-        const res = await axios.get(fileUrl, {
-            responseType: 'arraybuffer',
-            timeout: 30000,
-        });
+        let filePath;
+        let res;
+        for (let attempt = 0; ; attempt++) {
+            const resolved = await this.getFile(fileId);
+            filePath = resolved.filePath;
+            try {
+                res = await axios.get(resolved.url, {
+                    responseType: 'arraybuffer',
+                    timeout: 30000,
+                    ...TG_AXIOS_OPTS,
+                });
+                break;
+            } catch (err) {
+                // A cached file_path can outlive Telegram's link validity.
+                // Evict and re-resolve once instead of failing the sticker.
+                const status = err?.response?.status;
+                if (attempt > 0 || (status !== 404 && status !== 410)) throw err;
+                filePathCache.delete(fileId);
+            }
+        }
 
         // Trust the extension Telegram reports — video stickers are WEBM/VP9,
         // not MP4, and ffmpeg needs the right container hint.
@@ -249,10 +414,11 @@ class TelegramStickerService {
         const ext = remoteExt || (format === 'tgs' ? '.tgs' : format === 'video' ? '.webm' : '.webp');
 
         const buffer = Buffer.from(res.data);
-        const tempPath = path.join(this.tempDir, `${crypto.randomBytes(8).toString('hex')}${ext}`);
-        fs.writeFileSync(tempPath, buffer);
-
-        return { tempPath, buffer, size: buffer.length, isAnimated, isVideo, emoji, format, ext, index };
+        // No temp file: conversion works from the buffer (the video path
+        // writes its own input), so the old writeFileSync here was a sync
+        // disk write per sticker whose file was only ever deleted unread.
+        // tempPath stays in the return shape for compatibility.
+        return { tempPath: null, buffer, size: buffer.length, isAnimated, isVideo, emoji, format, ext, index };
     }
 
     /* ──────────────────────────────────────────────
@@ -423,7 +589,7 @@ class TelegramStickerService {
             })();
 
             await Promise.all([pump, exited]);
-            return fs.readFileSync(outputPath);
+            return await fs.promises.readFile(outputPath);
         } finally {
             try { dot.destroy(); } catch {}
             if (child && child.exitCode === null) { try { child.kill('SIGKILL'); } catch {} }
@@ -433,7 +599,7 @@ class TelegramStickerService {
 
     /** Pure-JS animated WebP assembly, for hosts whose ffmpeg lacks libwebp. */
     async _framesToAnimatedWebpMux(frames, { fps, quality, size }) {
-        const sharp = (await import('sharp')).default;
+        const sharp = await loadSharp();
         // node-webpmux is CommonJS — the named export is only reachable
         // through `.default` under ESM.
         const mod = await import('node-webpmux');
@@ -471,7 +637,20 @@ class TelegramStickerService {
 
     /** True if the buffer is an animated WebP (has an ANIM chunk). */
     _hasAnimChunk(buffer) {
-        return Buffer.isBuffer(buffer) && buffer.includes(Buffer.from('ANIM'));
+        // Walk the RIFF chunk list (ANIM sits right after VP8X) instead of
+        // scanning the whole buffer for the bytes 'ANIM', which could also
+        // match inside compressed frame data.
+        if (!Buffer.isBuffer(buffer) || buffer.length < 20) return false;
+        if (buffer.toString('ascii', 0, 4) !== 'RIFF'
+            || buffer.toString('ascii', 8, 12) !== 'WEBP') return false;
+        let offset = 12;
+        while (offset + 8 <= buffer.length) {
+            const type = buffer.toString('ascii', offset, offset + 4);
+            if (type === 'ANIM') return true;
+            const size = buffer.readUInt32LE(offset + 4);
+            offset += 8 + size + (size % 2);   // chunks are word-aligned
+        }
+        return false;
     }
 
     /**
@@ -543,7 +722,7 @@ class TelegramStickerService {
      */
     async videoToAnimatedWebp(buffer, ext = '.webm') {
         const inputPath = path.join(this.tempDir, `vin_${crypto.randomBytes(6).toString('hex')}${ext}`);
-        fs.writeFileSync(inputPath, buffer);
+        await fs.promises.writeFile(inputPath, buffer);
         let best = null;
 
         // Same predictive descent as the TGS ladder — decoding the source video
@@ -572,7 +751,7 @@ class TelegramStickerService {
                         '-t', String(MAX_ANIM_SECONDS),
                         outputPath,
                     ]);
-                    const out = fs.readFileSync(outputPath);
+                    const out = await fs.promises.readFile(outputPath);
                     if (!out.length || !this._hasAnimChunk(out)) throw new Error('no ANIM chunk');
                     if (!best || out.length < best.length) best = out;
                     if (out.length <= ANIM_BUDGET) {
@@ -621,7 +800,6 @@ class TelegramStickerService {
      * renders those as attachments rather than stickers.
      */
     async convertToWhatsAppSticker(buffer, emoji, format) {
-        const sharp = (await import('sharp')).default;
 
         // Telegram video sticker (WEBM/VP9, occasionally MP4) → animated WebP
         if (format === 'video' || format === 'mp4' || format === 'webm') {
@@ -646,6 +824,7 @@ class TelegramStickerService {
 
             try {
                 logger.info('TGS → static frame fallback');
+                const sharp = await loadSharp();
                 const pngBuffer = await this.tgsToStaticFrame(buffer);
                 const fallback = await sharp(pngBuffer)
                     .resize(STICKER_SIZE, STICKER_SIZE, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
@@ -666,6 +845,7 @@ class TelegramStickerService {
         }
 
         const limit = sourceIsAnimated ? ANIM_BUDGET : STATIC_BUDGET;
+        const sharp = await loadSharp();
         for (const quality of [80, 60, 45]) {
             const out = await sharp(buffer, { animated: sourceIsAnimated })
                 .resize(STICKER_SIZE, STICKER_SIZE, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
@@ -681,7 +861,7 @@ class TelegramStickerService {
     async _videoFirstFrameWebp(buffer, ext) {
         const inputPath = path.join(this.tempDir, `vf_${crypto.randomBytes(6).toString('hex')}${ext}`);
         const outputPath = path.join(this.tempDir, `vf_${crypto.randomBytes(6).toString('hex')}.webp`);
-        fs.writeFileSync(inputPath, buffer);
+        await fs.promises.writeFile(inputPath, buffer);
         try {
             await this._runFfmpeg([
                 '-y', '-i', inputPath,
@@ -694,11 +874,116 @@ class TelegramStickerService {
                 '-an',
                 outputPath,
             ], 20000);
-            return fs.readFileSync(outputPath);
+            return await fs.promises.readFile(outputPath);
         } finally {
             this._cleanup(inputPath);
             this._cleanup(outputPath);
         }
+    }
+
+    /** EXIF pack/author, memoised until the config values change. */
+    _exifMeta() {
+        const packName = config.STICKER_PACK_NAME;
+        const authorName = config.STICKER_PACK_AUTHOR;
+        if (this._exifMetaCache?.packName !== packName
+            || this._exifMetaCache?.authorName !== authorName) {
+            this._exifMetaCache = {
+                packName,
+                authorName,
+                meta: stickerExifMetadata(packName, authorName),
+            };
+        }
+        return this._exifMetaCache.meta;
+    }
+
+    /**
+     * Cache key for a sticker's final stamped buffer. file_unique_id is
+     * stable for the same file across bots and time; file_id is the fallback.
+     * Format and EXIF pack/author are part of the key because they change the
+     * output bytes. Emoji/index are not — they don't affect the buffer.
+     * Returns null when the sticker carries no usable id (then no caching).
+     */
+    _convertedCacheKey(sticker) {
+        const id = sticker?.file_unique_id || sticker?.file_id;
+        if (!id) return null;
+        const format = sticker.is_animated ? 'tgs' : sticker.is_video ? 'video' : 'webp';
+        const { pack, author } = this._exifMeta();
+        return `v1\0${format}\0${pack || ''}\0${author || ''}\0${id}`;
+    }
+
+    /**
+     * Download + convert + stamp one sticker, serving repeats from cache.
+     *
+     * The cached entry's buffer is never handed out: every caller gets a
+     * copy, so a caller mutating its buffer can't corrupt the cache or
+     * another chat's sticker. A ~500KB copy is noise next to a ~1.4s encode.
+     */
+    async _fetchConvertCached(sticker, index, downloadGate) {
+        const emoji = sticker.emoji || '❓';
+        const key = this._convertedCacheKey(sticker);
+
+        if (key) {
+            const hit = convertedCache.get(key);
+            if (hit) {
+                return {
+                    buffer: Buffer.from(hit.buffer),
+                    emoji, index, type: hit.type,
+                    isAnimated: hit.isAnimated, fromCache: true,
+                };
+            }
+            const pending = convertedInflight.get(key);
+            if (pending) {
+                const entry = await pending;
+                return {
+                    buffer: Buffer.from(entry.buffer),
+                    emoji, index, type: entry.type,
+                    isAnimated: entry.isAnimated, fromCache: true,
+                };
+            }
+        }
+
+        const work = (async () => {
+            let dl;
+            try {
+                dl = await downloadGate.run(() => this.downloadSticker(sticker, index));
+            } catch (err) {
+                err.phase = 'download';
+                throw err;
+            }
+            const { buffer: converted, type, isAnimated } = await conversionGate.run(
+                () => this.convertToWhatsAppSticker(dl.buffer, dl.emoji, dl.format)
+            );
+            const waBuffer = await this.applyStickerMetadata(converted);
+            const entry = { buffer: waBuffer, type, isAnimated: isAnimated || false };
+            // Cache a private copy; `entry.buffer` itself is only ever
+            // copied out (below and for inflight waiters), never exposed.
+            if (key) convertedCache.set(key, { ...entry, buffer: Buffer.from(waBuffer) });
+            return entry;
+        })();
+
+        if (key) {
+            convertedInflight.set(key, work);
+            work.catch(() => {}).finally(() => {
+                if (convertedInflight.get(key) === work) convertedInflight.delete(key);
+            });
+        }
+
+        const entry = await work;
+        return {
+            buffer: Buffer.from(entry.buffer),
+            emoji, index, type: entry.type,
+            isAnimated: entry.isAnimated, fromCache: false,
+        };
+    }
+
+    /** Converted-sticker cache occupancy, for logs/diagnostics. */
+    cacheStats() {
+        return {
+            entries: convertedCache.size,
+            bytes: convertedCache.bytes,
+            maxBytes: convertedCache.maxBytes,
+            inflight: convertedInflight.size,
+        };
     }
 
     /**
@@ -739,64 +1024,63 @@ class TelegramStickerService {
         const errors = [];
         let convertedCount = 0;
         let failedCount = 0;
+        let cacheHits = 0;
 
-        for (let i = 0; i < toProcess.length; i += DOWNLOAD_CONCURRENCY) {
-            // Check abort before each batch
-            if (signal?.aborted) {
-                errors.push('Import cancelled by user');
-                break;
-            }
+        // Pipelined workers instead of download-batch → convert-batch: the
+        // old barrier idled the conversion gate while a batch downloaded and
+        // idled downloads while it converted, and one straggler held up the
+        // whole next batch. Each worker takes the next sticker, downloads it
+        // (bounded by downloadGate) and converts it through the shared
+        // module-level conversionGate, so downloads overlap encodes while
+        // total CPU work across all concurrent imports stays capped at
+        // CONVERT_CONCURRENCY. In-flight buffers stay bounded by the worker
+        // count, same as the old batch size. Cache hits skip both gates.
+        const downloadGate = new Semaphore(DOWNLOAD_CONCURRENCY);
+        const workerCount = Math.min(
+            Math.max(DOWNLOAD_CONCURRENCY, CONVERT_CONCURRENCY),
+            toProcess.length
+        );
+        let cursor = 0;
 
-            const batch = toProcess.slice(i, i + DOWNLOAD_CONCURRENCY);
-
-            const downloads = await Promise.allSettled(
-                batch.map(({ sticker, index }) => this.downloadSticker(sticker, index))
-            );
-
-            // Convert through the shared gate. Rendering and encoding are
-            // CPU-bound, so this is near-linear on a multi-core host, while the
-            // module-level semaphore keeps the total across *all* concurrent
-            // pack imports at CONVERT_CONCURRENCY rather than multiplying it.
-            await Promise.all(downloads.map(async (result, j) => {
+        const worker = async () => {
+            while (cursor < toProcess.length) {
                 if (signal?.aborted) return;
-
-                if (result.status === 'rejected') {
-                    failedCount++;
-                    errors.push(`Sticker ${batch[j].index + 1}: ${result.reason?.message || 'download failed'}`);
-                    report(convertedCount, failedCount, 'convert');
-                    return;
-                }
-
-                const dl = result.value;
+                const { sticker, index } = toProcess[cursor++];
                 try {
-                    const { buffer: converted, type, isAnimated } = await conversionGate.run(
-                        () => this.convertToWhatsAppSticker(dl.buffer, dl.emoji, dl.format)
-                    );
+                    const done = await this._fetchConvertCached(sticker, index, downloadGate);
                     if (signal?.aborted) return;
-
-                    const waBuffer = await this.applyStickerMetadata(converted);
+                    if (done.fromCache) cacheHits++;
                     results.push({
-                        buffer: waBuffer,
-                        emoji: dl.emoji,
-                        index: dl.index,
-                        type,
-                        isAnimated: isAnimated || false,
+                        buffer: done.buffer,
+                        emoji: done.emoji,
+                        index: done.index,
+                        type: done.type,
+                        isAnimated: done.isAnimated,
                     });
                     convertedCount++;
                     report(convertedCount, failedCount, 'convert');
                 } catch (err) {
+                    if (signal?.aborted) return;
                     failedCount++;
-                    errors.push(`Sticker ${dl.index + 1} (${dl.emoji}): ${err.message}`);
+                    errors.push(err.phase === 'download'
+                        ? `Sticker ${index + 1}: ${err.message || 'download failed'}`
+                        : `Sticker ${index + 1} (${sticker.emoji || '❓'}): ${err.message}`);
                     report(convertedCount, failedCount, 'convert');
-                } finally {
-                    this._cleanup(dl.tempPath);
                 }
-            }));
-
-            if (signal?.aborted) {
-                errors.push('Import cancelled by user');
-                break;
             }
+        };
+
+        if (workerCount > 0) {
+            await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        }
+        if (signal?.aborted) errors.push('Import cancelled by user');
+
+        if (cacheHits) {
+            logger.info(
+                `TG pack ${packName}: ${cacheHits}/${toProcess.length} stickers `
+                + `served from converted cache (${convertedCache.size} entries, `
+                + `${(convertedCache.bytes / 1024 / 1024).toFixed(1)}MB)`
+            );
         }
 
         // Parallel conversion finishes out of order — restore pack order.
@@ -816,13 +1100,11 @@ class TelegramStickerService {
      * a sticker without metadata still beats no sticker.
      */
     async applyStickerMetadata(buffer) {
-        const { pack, author } = stickerExifMetadata(
-            config.STICKER_PACK_NAME, config.STICKER_PACK_AUTHOR
-        );
+        const { pack, author } = this._exifMeta();
         if (!pack && !author) return buffer;
 
         try {
-            const WSF = (await import('wa-sticker-formatter')).default;
+            const WSF = await loadStickerFormatter();
             const exif = new WSF.Exif({ pack, author });
             const stamped = await exif.add(buffer);
             return stamped?.length ? stamped : buffer;
@@ -833,6 +1115,7 @@ class TelegramStickerService {
     }
 
     _cleanup(filePath) {
+        if (!filePath) return;
         try { fs.unlinkSync(filePath); } catch {}
     }
 

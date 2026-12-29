@@ -62,18 +62,20 @@ class AiUpdatesDatabase {
         if (!items?.length || !groupIds?.length) {
             return items || [];
         }
-        const fresh = [];
-        for (const item of items) {
-            let missingSomewhere = false;
-            for (const groupId of groupIds) {
-                if (!(await this.isItemPosted(item.url, groupId))) {
-                    missingSomewhere = true;
-                    break;
-                }
-            }
-            if (missingSomewhere) fresh.push(item);
-        }
-        return fresh;
+        // One $in query for all item×group pairs instead of a sequential
+        // findOne per pair. An item is fresh iff it is missing from at
+        // least one target group (same semantics/order as before).
+        const hashes = items.map((item) => hashItem(item.url));
+        const rows = await this.posted
+            .find(
+                { hash: { $in: [...new Set(hashes)] }, group_id: { $in: groupIds } },
+                { projection: { _id: 0, hash: 1, group_id: 1 } }
+            )
+            .toArray();
+        const postedPairs = new Set(rows.map((row) => `${row.hash}\0${row.group_id}`));
+        return items.filter((_, i) =>
+            groupIds.some((groupId) => !postedPairs.has(`${hashes[i]}\0${groupId}`))
+        );
     }
 
     async pickFreshItem(items, groupIds) {

@@ -29,10 +29,53 @@ function keysForMemberEntry(entry) {
     return keys;
 }
 
+/** Bounds: a snapshot holds ~3 keys per member, so cap groups and expire idle ones. */
+const MAX_SNAPSHOT_GROUPS = 500; // live bot is in 107+ groups; 100 would evict active ones
+// Long TTL: expiring a quiet group's snapshot makes its next join reseed
+// post-join and miss the welcome. The cap is the real memory bound; the TTL
+// only reclaims groups the bot has left / gone idle in. Eviction is safe:
+// callers reseed when a snapshot is missing, never welcome everyone.
+const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60_000;
+
 class GroupParticipantSnapshot {
     constructor() {
-        /** @type {Map<string, Set<string>>} */
+        /** @type {Map<string, { keys: Set<string>, at: number }>} insertion order = recency */
         this._snapshots = new Map();
+    }
+
+    _pruneExpired(now = Date.now()) {
+        for (const [groupId, entry] of this._snapshots) {
+            if (now - entry.at >= SNAPSHOT_TTL_MS) this._snapshots.delete(groupId);
+        }
+    }
+
+    /** @returns {{ keys: Set<string>, at: number } | undefined} */
+    _getSnapshot(groupId) {
+        const entry = this._snapshots.get(groupId);
+        if (!entry) return undefined;
+        if (Date.now() - entry.at >= SNAPSHOT_TTL_MS) {
+            this._snapshots.delete(groupId);
+            return undefined;
+        }
+        this._snapshots.delete(groupId); // mark recently used
+        this._snapshots.set(groupId, entry);
+        return entry;
+    }
+
+    _setSnapshot(groupId, keys) {
+        this._pruneExpired();
+        this._snapshots.delete(groupId);
+        while (this._snapshots.size >= MAX_SNAPSHOT_GROUPS) {
+            const oldest = this._snapshots.keys().next().value;
+            if (oldest === undefined) break;
+            this._snapshots.delete(oldest);
+        }
+        this._snapshots.set(groupId, { keys, at: Date.now() });
+    }
+
+    /** Drop a group's snapshot (e.g. bot removed from the group). */
+    deleteGroup(groupId) {
+        this._snapshots.delete(groupId);
     }
 
     /**
@@ -52,7 +95,7 @@ class GroupParticipantSnapshot {
             for (const p of data.participants || []) {
                 for (const k of participantKeys(p)) keys.add(k);
             }
-            this._snapshots.set(groupId, keys);
+            this._setSnapshot(groupId, keys);
             logger.debug(`Participant snapshot seeded: ${groupId} (${keys.size} keys)`);
         } catch (err) {
             logger.debug(`Participant snapshot seed failed for ${groupId}: ${err.message}`);
@@ -66,14 +109,24 @@ class GroupParticipantSnapshot {
     seedFromParticipating(participating) {
         if (!participating || typeof participating !== 'object') return 0;
         let n = 0;
+        const seen = new Set();
         for (const [groupId, meta] of Object.entries(participating)) {
             if (!groupId?.endsWith?.('@g.us') || !meta) continue;
             const keys = new Set();
             for (const p of meta.participants || []) {
                 for (const k of participantKeys(p)) keys.add(k);
             }
-            this._snapshots.set(groupId, keys);
+            this._setSnapshot(groupId, keys);
+            seen.add(groupId);
             n += 1;
+        }
+        // This is the full participating list: snapshots for groups no longer
+        // in it (bot left/removed) would otherwise be retained forever.
+        // Guard n>0 so an empty/failed fetch cannot wipe every snapshot.
+        if (n > 0) {
+            for (const groupId of [...this._snapshots.keys()]) {
+                if (!seen.has(groupId)) this._snapshots.delete(groupId);
+            }
         }
         return n;
     }
@@ -99,7 +152,7 @@ class GroupParticipantSnapshot {
      */
     async ensureSeeded(sock, groupId) {
         if (!groupId?.endsWith('@g.us')) return;
-        if (this._snapshots.has(groupId) && this._snapshots.get(groupId).size > 0) {
+        if (this._getSnapshot(groupId)?.keys.size > 0) {
             return;
         }
         await this.seedGroup(sock, groupId);
@@ -110,7 +163,7 @@ class GroupParticipantSnapshot {
      * @returns {Set<string>}
      */
     cloneGroupKeys(groupId) {
-        const keys = this._snapshots.get(groupId);
+        const keys = this._getSnapshot(groupId)?.keys;
         return keys?.size ? new Set(keys) : new Set();
     }
 
@@ -142,7 +195,7 @@ class GroupParticipantSnapshot {
             }
         }
 
-        this._snapshots.set(groupId, current);
+        this._setSnapshot(groupId, current);
         return newOnes;
     }
 
@@ -154,7 +207,7 @@ class GroupParticipantSnapshot {
     async detectNewParticipants(sock, groupId) {
         if (!groupId?.endsWith('@g.us')) return [];
 
-        const prev = this._snapshots.get(groupId);
+        const prev = this._getSnapshot(groupId)?.keys;
         if (!prev || prev.size === 0) {
             await this.seedGroup(sock, groupId);
             return [];

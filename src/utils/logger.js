@@ -4,6 +4,7 @@
  */
 
 import pino from 'pino';
+import pinoPretty from 'pino-pretty';
 
 const logLevel = process.env.LOG_LEVEL || 'info';
 
@@ -60,27 +61,25 @@ export function describeError(err) {
     return String(err);
 }
 
-export const logger = pino({ 
-    level: logLevel,
-    transport: {
-        targets: [
-            {
-                target: 'pino-pretty',
-                options: {
-                    colorize: true,
-                    ignore: 'pid,hostname',
-                    translateTime: 'yyyy-mm-dd HH:MM:ss'
-                },
-                level: logLevel
-            },
-            {
-                target: 'pino/file',
-                options: { 
-                    destination: './bot.log',
-                    mkdir: true
-                },
-                level: logLevel
-            }
-        ]
-    }
-});
+// In-process streams instead of `transport:` targets — transport spawns a
+// worker thread (thread-stream) on every boot just to pretty-print and append
+// to a file. Same output as before: pretty console + JSON ./bot.log, same
+// level on both. Trade-off: pretty formatting now runs on the main thread;
+// log volume here is low, and it avoids the worker's startup + memory cost.
+export const logger = pino(
+    { level: logLevel },
+    pino.multistream([
+        {
+            level: logLevel,
+            stream: pinoPretty({
+                colorize: true,
+                ignore: 'pid,hostname',
+                translateTime: 'yyyy-mm-dd HH:MM:ss',
+            }),
+        },
+        {
+            level: logLevel,
+            stream: pino.destination({ dest: './bot.log', mkdir: true }),
+        },
+    ])
+);

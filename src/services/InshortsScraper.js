@@ -9,6 +9,12 @@ import { logger } from '../utils/logger.js';
 
 const INSHORTS_URL = 'https://inshorts.com/en/read/technology';
 
+// Page HTML is reused for this long: a post, a manual /news preview and a
+// background scrape landing close together share one HTTP fetch instead of
+// each re-scraping. Well under the 30-min background scrape interval, so
+// scheduled posts still see fresh articles.
+const PAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+
 const SPAM_KEYWORDS = [
     'flipkart',
     'amazon sale',
@@ -39,24 +45,45 @@ function isSpam(title, summary) {
 }
 
 class InshortsScraper {
-    constructor(newsDatabase, url = INSHORTS_URL) {
+    constructor(newsDatabase, url = INSHORTS_URL, cacheTtlMs = PAGE_CACHE_TTL_MS) {
         this.newsDatabase = newsDatabase;
         this.url = url;
+        this.cacheTtlMs = cacheTtlMs;
+        this.cachedHtml = null;
+        this.cachedAt = 0;
+        this.inflightHtml = null;
     }
 
     async fetchPageHtml() {
-        const cacheBustUrl = `${this.url}?t=${Date.now()}`;
-        const resp = await axios.get(cacheBustUrl, {
-            headers: DEFAULT_HEADERS,
-            timeout: 15000,
-            maxRedirects: 5,
-            validateStatus: (status) => status < 500,
-        });
-        if (resp.status !== 200) {
-            logger.warn(`Inshorts returned HTTP ${resp.status}`);
-            return null;
+        if (this.cachedHtml && Date.now() - this.cachedAt < this.cacheTtlMs) {
+            return this.cachedHtml;
         }
-        return resp.data;
+        // Concurrent callers (post + background scrape) share one fetch.
+        if (this.inflightHtml) {
+            return this.inflightHtml;
+        }
+        this.inflightHtml = (async () => {
+            const cacheBustUrl = `${this.url}?t=${Date.now()}`;
+            const resp = await axios.get(cacheBustUrl, {
+                headers: DEFAULT_HEADERS,
+                timeout: 15000,
+                maxRedirects: 5,
+                validateStatus: (status) => status < 500,
+            });
+            if (resp.status !== 200) {
+                logger.warn(`Inshorts returned HTTP ${resp.status}`);
+                return null;
+            }
+            // Only a successful page is cached; failures retry next call.
+            this.cachedHtml = resp.data;
+            this.cachedAt = Date.now();
+            return resp.data;
+        })();
+        try {
+            return await this.inflightHtml;
+        } finally {
+            this.inflightHtml = null;
+        }
     }
 
     parseArticles(html, { minArticles = 10, skipPosted = true } = {}) {
@@ -110,19 +137,13 @@ class InshortsScraper {
             }
 
             const raw = this.parseArticles(html, { minArticles, skipPosted: false });
-            const articles = [];
-
-            for (const article of raw) {
-                if (skipPosted && (await this.newsDatabase.isNewsPostedGlobally(article.title))) {
-                    continue;
-                }
-                articles.push(article);
-                if (articles.length >= minArticles) {
-                    break;
-                }
+            if (!skipPosted) {
+                return raw;
             }
-
-            return articles;
+            const postedFlags = await Promise.all(
+                raw.map((article) => this.newsDatabase.isNewsPostedGlobally(article.title))
+            );
+            return raw.filter((_, i) => !postedFlags[i]);
         } catch (error) {
             logger.error(`Inshorts fetch failed: ${error.message}`);
             return [];
@@ -139,7 +160,15 @@ class InshortsScraper {
     }
 
     async getFreshArticlesForPosting(minArticles = 10) {
-        const liveArticles = await this.scrapeInshorts(minArticles, true);
+        // One scrape, wide enough to cover the old scrapeAndQueue() pass
+        // (fixed 10) as well as the live pass — fetchFreshArticles() used
+        // to run both back to back, i.e. 2 HTTP fetches per post. Queueing
+        // the scraped articles preserves that pass's side effect; they are
+        // deduplicated against the live list in the merge below.
+        const liveArticles = await this.scrapeInshorts(Math.max(10, minArticles), true);
+        if (liveArticles.length) {
+            await this.newsDatabase.queueArticles(liveArticles.slice(0, 10));
+        }
         const queued = await this.newsDatabase.getQueuedArticles();
 
         const seen = new Set();

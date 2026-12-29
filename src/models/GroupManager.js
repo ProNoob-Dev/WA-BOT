@@ -25,6 +25,8 @@ function participantToPhone(participant) {
 
 /** Group metadata is expensive for 700+ member groups — cache aggressively. */
 const GROUP_META_TTL_MS = 15 * 60_000;
+/** Hard cap on cache keys (an entry may use 2 alias keys: normalized + raw id). */
+const MAX_GROUP_META_CACHE_KEYS = 500; // live cap: 107+ groups, 100 thrashed
 const ADMIN_STATUS_TTL_MS = 10 * 60_000;
 const BOT_ROLE_TTL_MS = 3 * 60_000;
 
@@ -146,11 +148,39 @@ class GroupManager {
     }
 
     _setBoundedCache(map, key, value, maxSize) {
-        if (map.size >= maxSize) {
+        map.delete(key); // refresh recency; never evict another key to re-set this one
+        while (map.size >= maxSize) {
             const oldest = map.keys().next().value;
-            if (oldest !== undefined) map.delete(oldest);
+            if (oldest === undefined) break;
+            map.delete(oldest);
         }
         map.set(key, value);
+    }
+
+    /**
+     * Insert group metadata under its alias keys, enforcing the cap.
+     * Each entry holds the full participant list plus admin/phone indexes,
+     * so the cap must hold on every path (fetch and warm-up alike) and
+     * eviction must drop both alias keys or the entry stays resident.
+     */
+    _setGroupMeta(id, groupId, entry) {
+        const now = entry.at || Date.now();
+        for (const [key, value] of this.groupMetaCache) {
+            if (now - value.at >= GROUP_META_TTL_MS) this.groupMetaCache.delete(key);
+        }
+        this.groupMetaCache.delete(id);
+        if (groupId !== id) this.groupMetaCache.delete(groupId);
+        const slots = groupId !== id ? 2 : 1;
+        while (this.groupMetaCache.size + slots > MAX_GROUP_META_CACHE_KEYS) {
+            const oldestKey = this.groupMetaCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            const oldestEntry = this.groupMetaCache.get(oldestKey);
+            for (const [key, value] of this.groupMetaCache) {
+                if (value === oldestEntry) this.groupMetaCache.delete(key);
+            }
+        }
+        this.groupMetaCache.set(id, entry);
+        if (groupId !== id) this.groupMetaCache.set(groupId, entry);
     }
 
     /** Drop cached WA group metadata (call on participant join/leave/promote). */
@@ -204,6 +234,12 @@ class GroupManager {
         if (cached && Date.now() - cached.at < GROUP_META_TTL_MS) {
             return cached.data;
         }
+        if (cached) {
+            // Expired: free the participant data now, not at some later insert.
+            for (const [key, value] of this.groupMetaCache) {
+                if (value === cached) this.groupMetaCache.delete(key);
+            }
+        }
 
         // Deduplicate concurrent metadata fetches (big groups: one WA call, many waiters)
         const inflightKey = id || groupId;
@@ -216,15 +252,7 @@ class GroupManager {
             const data = await sock.groupMetadata(groupId);
             const { adminIndex, phoneByKey } = buildAdminIndex(data.participants || []);
             const entry = { data, at: Date.now(), adminIndex, phoneByKey };
-            // 107 groups already exceeds a 100-entry cap, so the cache
-            // thrashed and groups kept re-fetching full metadata.
-            while (this.groupMetaCache.size > 500) {
-                const oldest = this.groupMetaCache.keys().next().value;
-                if (oldest === undefined) break;
-                this.groupMetaCache.delete(oldest);
-            }
-            this.groupMetaCache.set(id, entry);
-            if (groupId !== id) this.groupMetaCache.set(groupId, entry);
+            this._setGroupMeta(id, groupId, entry);
             return data;
         })();
 
@@ -249,8 +277,7 @@ class GroupManager {
             const id = jidNormalizedUser(String(groupId).replace(/:\d+(?=@)/, '')) || groupId;
             const { adminIndex, phoneByKey } = buildAdminIndex(data.participants || []);
             const entry = { data, at: now, adminIndex, phoneByKey };
-            this.groupMetaCache.set(id, entry);
-            if (groupId !== id) this.groupMetaCache.set(groupId, entry);
+            this._setGroupMeta(id, groupId, entry); // was uncapped: unbounded participant data
             n += 1;
         }
         return n;

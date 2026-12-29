@@ -9,15 +9,16 @@ const DEFAULT_HEADERS = {
 /**
  * Download remote media into a Buffer (Instagram CDN / proxy URLs).
  */
-export async function downloadMediaBuffer(url, timeoutMs = 120_000) {
+export async function downloadMediaBuffer(url, timeoutMs = 120_000, maxBytes = 0) {
     const res = await axios.get(url, {
         responseType: 'arraybuffer',
         timeout: timeoutMs,
         maxRedirects: 10,
         headers: DEFAULT_HEADERS,
         validateStatus: (status) => status >= 200 && status < 300,
+        ...(maxBytes > 0 ? { maxContentLength: maxBytes, maxBodyLength: maxBytes } : {}),
     });
-    const buffer = Buffer.from(res.data);
+    const buffer = Buffer.isBuffer(res.data) ? res.data : Buffer.from(res.data);
     if (!buffer.length) {
         throw new Error('empty response');
     }

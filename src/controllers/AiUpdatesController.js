@@ -42,20 +42,28 @@ class AiUpdatesController {
         await this.aiUpdatesDatabase.markSlotDone(slotKey, meta);
     }
 
-    async sendItemMessage(sock, chatId, item, { markPosted = true, imageMode = false } = {}) {
+    async sendItemMessage(sock, chatId, item, { markPosted = true, imageMode = false, imageCache = null } = {}) {
         if (markPosted && this.aiUpdatesDatabase && (await this.aiUpdatesDatabase.isItemPosted(item.url, chatId))) {
             logger.info(`Skipping duplicate AI update for ${chatId}: ${item.title}`);
             return false;
         }
 
-        const card = await this.service.generateCardData(item);
+        // Card (LLM) and og:image fetch are independent — run together.
+        const [card, imageUrl] = await Promise.all([
+            this.service.generateCardData(item),
+            imageMode ? this.service.fetchOgImage(item.url).catch(() => null) : Promise.resolve(null),
+        ]);
 
         if (imageMode) {
             let sentImage = false;
             try {
-                const imageUrl = await this.service.fetchOgImage(item.url);
                 if (imageUrl) {
-                    const buffer = await downloadMediaBuffer(imageUrl);
+                    if (imageCache && !imageCache.has(imageUrl)) {
+                        imageCache.set(imageUrl, downloadMediaBuffer(imageUrl, 15_000, 8 * 1024 * 1024));
+                    }
+                    const buffer = imageCache
+                        ? await imageCache.get(imageUrl)
+                        : await downloadMediaBuffer(imageUrl, 15_000, 8 * 1024 * 1024);
                     await sock.sendMessage(chatId, {
                         image: buffer,
                         caption: formatAiUpdateImageCaption(item, card),
@@ -113,10 +121,12 @@ class AiUpdatesController {
 
         let posted = 0;
         let skipped = 0;
+        const imageCache = new Map();
         for (const group of targetGroups) {
             try {
                 const sent = await this.sendItemMessage(sock, group.group_id, item, {
                     imageMode: group.news_img === true,
+                    imageCache,
                 });
                 if (sent) {
                     posted++;

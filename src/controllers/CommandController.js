@@ -72,16 +72,17 @@ import {
 } from './handlers/groupHandlers.js';
 
 import { handleTradelert, handleTradenow, handleSwing, handleExpiry, handleIndex, handleSvmkr, handleChainAi } from './handlers/tradeHandlers.js';
-import ScalpService from '../services/ScalpService.js';
 import {
     SCALP_INDICES,
     SCALP_INDEX_KEYS,
     resolveScalpIndex,
     parseScalpIndexArgs,
 } from '../data/scalpIndexConfig.js';
-import { handleAssist } from './handlers/assistHandlers.js';
-import IpoController from './IpoController.js';
-import BacktestController from './BacktestController.js';
+// Rare-command modules (assist/backtest/scalp-service/grouppost/horo/advice/
+// deploy/cmdlog/roast-birthday) are dynamic-imported on first use in
+// COMMAND_HANDLERS below, so boot doesn't parse them (+ their transitive
+// deps) for commands that may never run. Node caches the module after the
+// first import, so repeat calls cost a resolved promise only.
 import {
     telegramStickerService,
     abortImport,
@@ -121,14 +122,8 @@ import {
     createAwesomePostSessionStore,
 } from './handlers/instaHandlers.js';
 
-import { handleGroupPost } from './handlers/groupPostHandlers.js';
-
-import { horoscopeService } from '../services/HoroscopeService.js';
-import { adviceService } from '../services/AdviceService.js';
 import { handleDriveUrl } from './handlers/driveHandlers.js';
 import { handleViewOnce } from './handlers/viewOnceHandler.js';
-import { handleDeploy } from './handlers/deployHandler.js';
-import { handleCmdLog } from './handlers/cmdlogHandler.js';
 import {
     handleTgLink,
     handleTgMovie,
@@ -165,10 +160,6 @@ import {
     handleTagMeOff,
     handleCheckTagStatus,
 } from '../interviewQuestion/interviewQuestion.commands.js';
-import {
-    handleRoast,
-    handleBirthday,
-} from './handlers/roastBirthdayHandlers.js';
 
 /**
  * Import a Telegram sticker pack and send as WhatsApp stickers.
@@ -814,8 +805,10 @@ export const COMMAND_HANDLERS = {
     notag: ({ sock, chatId, senderJid, args, ctx, pushName }) => handleTagMeOff(sock, chatId, senderJid, args, { ...ctx, pushName }),
     checktagstatus: ({ sock, chatId, senderJid, args, ctx, pushName }) =>
         handleCheckTagStatus(sock, chatId, senderJid, args, { ...ctx, pushName }),
-    roast: ({ sock, chatId, senderJid, originalMsg, pushName, ctx }) => handleRoast({ sock, chatId, senderJid, originalMsg, pushName, ctx }),
-    birthday: ({ sock, chatId, senderJid, args, originalMsg, ctx }) => handleBirthday({ sock, chatId, senderJid, args, originalMsg, ctx }),
+    roast: async ({ sock, chatId, senderJid, originalMsg, pushName, ctx }) =>
+        (await import('./handlers/roastBirthdayHandlers.js')).handleRoast({ sock, chatId, senderJid, originalMsg, pushName, ctx }),
+    birthday: async ({ sock, chatId, senderJid, args, originalMsg, ctx }) =>
+        (await import('./handlers/roastBirthdayHandlers.js')).handleBirthday({ sock, chatId, senderJid, args, originalMsg, ctx }),
     groups: ({ sock, chatId, senderJid, ctx }) => handleGroups(sock, chatId, senderJid, ctx),
     setwc: ({ sock, chatId, senderJid, fullCommand, ctx }) => handleSetWelcome(sock, chatId, senderJid, fullCommand, ctx),
     link: ({ sock, chatId, senderJid, ctx }) => handleGroupLink(sock, chatId, senderJid, ctx),
@@ -835,7 +828,8 @@ export const COMMAND_HANDLERS = {
     summaryon: ({ sock, chatId, senderJid, ctx }) => handleSummaryOn(sock, chatId, senderJid, ctx),
     summaryoff: ({ sock, chatId, senderJid, ctx }) => handleSummaryOff(sock, chatId, senderJid, ctx),
     summarynow: ({ sock, chatId, senderJid, ctx }) => handleSummaryNow(sock, chatId, senderJid, ctx),
-    assist: ({ sock, chatId, senderJid, args, ctx }) => handleAssist(sock, chatId, senderJid, args, ctx),
+    assist: async ({ sock, chatId, senderJid, args, ctx }) =>
+        (await import('./handlers/assistHandlers.js')).handleAssist(sock, chatId, senderJid, args, ctx),
     resume: ({ sock, chatId, senderJid, args, ctx }) => handleCv(sock, chatId, senderJid, args, ctx),
     tailor: ({ sock, chatId, senderJid, args, ctx }) => handleTailor(sock, chatId, senderJid, args, ctx),
     cover: ({ sock, chatId, senderJid, args, ctx }) => handleCover(sock, chatId, senderJid, args, ctx),
@@ -855,7 +849,11 @@ export const COMMAND_HANDLERS = {
     expiry: ({ sock, chatId, senderJid, args, ctx }) => handleExpiry(sock, chatId, senderJid, args, ctx),
     backtest: async ({ sock, chatId, args, ctx }) => {
         if (!ctx.backtestController) {
-            ctx.backtestController = new BacktestController(ctx.config || {});
+            const { default: BacktestController } = await import('./BacktestController.js');
+            // Re-check: a concurrent /backtest may have won while importing.
+            if (!ctx.backtestController) {
+                ctx.backtestController = new BacktestController(ctx.config || {});
+            }
         }
         return ctx.backtestController.handleCommand(chatId, `/backtest${args?.length ? ' ' + args.join(' ') : ''}`, sock);
     },
@@ -898,6 +896,7 @@ export const COMMAND_HANDLERS = {
             loadingMsg = await sock.sendMessage(chatId, { text: `⚡ _Fetching ${cfg.label} scalp data..._` });
         } catch (_) { /* ignore */ }
         try {
+            const { default: ScalpService } = await import('../services/ScalpService.js');
             const svc = new ScalpService();
             const card = await svc.buildScalpCard(cfg.key);
             if (card && loadingMsg?.key) {
@@ -979,11 +978,14 @@ export const COMMAND_HANDLERS = {
     addchannel: ({ sock, chatId, args, senderJid, ctx }) => handleAddChannel(sock, chatId, args, senderJid, ctx),
     removechannel: ({ sock, chatId, args, senderJid, ctx }) => handleRemoveChannel(sock, chatId, args, senderJid, ctx),
     channels: ({ sock, chatId, senderJid, ctx }) => handleChannels(sock, chatId, senderJid, ctx),
-    grouppost: ({ sock, chatId, senderJid, args, ctx }) => handleGroupPost(sock, chatId, senderJid, args, ctx),
+    grouppost: async ({ sock, chatId, senderJid, args, ctx }) =>
+        (await import('./handlers/groupPostHandlers.js')).handleGroupPost(sock, chatId, senderJid, args, ctx),
     driveurl: ({ sock, chatId, senderJid, args, ctx }) => handleDriveUrl(sock, chatId, senderJid, args, ctx),
     viewonce: ({ sock, chatId, senderJid, originalMsg }) => handleViewOnce(sock, chatId, senderJid, originalMsg),
-    deploy: ({ sock, chatId, senderJid, originalMsg }) => handleDeploy(sock, chatId, senderJid, originalMsg),
-    cmdlog: ({ sock, chatId, args, ctx }) => handleCmdLog(sock, chatId, args, ctx),
+    deploy: async ({ sock, chatId, senderJid, originalMsg }) =>
+        (await import('./handlers/deployHandler.js')).handleDeploy(sock, chatId, senderJid, originalMsg),
+    cmdlog: async ({ sock, chatId, args, ctx }) =>
+        (await import('./handlers/cmdlogHandler.js')).handleCmdLog(sock, chatId, args, ctx),
 
     /* ── Instagram / News / Movie ── */
     bypass: ({ sock, chatId, senderJid, args, originalMsg, pushName }) =>
@@ -999,6 +1001,7 @@ export const COMMAND_HANDLERS = {
     awesome: ({ sock, chatId, senderJid, ctx }) => handleAwesome(sock, chatId, senderJid, ctx),
     horo: async ({ sock, chatId, senderJid, args, originalMsg, ctx }) => {
         try {
+            const { horoscopeService } = await import('../services/HoroscopeService.js');
             const sign = args[0];
             if (!sign) {
                 const listMsg = horoscopeService.getSignsList();
@@ -1016,12 +1019,14 @@ export const COMMAND_HANDLERS = {
         }
     },
     advice: async ({ sock, chatId, originalMsg }) => {
+        let adviceService;
         try {
+            ({ adviceService } = await import('../services/AdviceService.js'));
             const slip = await adviceService.fetchAdvice();
             await safeSendMessage(sock, chatId, { text: adviceService.formatMessage(slip) }, originalMsg);
         } catch (err) {
             logger.error('Advice command error:', err);
-            await safeSendMessage(sock, chatId, { text: adviceService.formatError() }, originalMsg);
+            await safeSendMessage(sock, chatId, { text: adviceService?.formatError() || '⚠️ Failed to fetch advice. Please try again.' }, originalMsg);
         }
     },
     movie: ({ sock, chatId, senderJid, args, pushName, originalMsg, ctx }) => {

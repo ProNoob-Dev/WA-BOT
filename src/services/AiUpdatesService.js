@@ -100,13 +100,43 @@ function completeSummary(text, max = 500) {
  * @param {string} category
  * @returns {Promise<Array<{ title: string, summary: string, url: string, source: string, category: string, publishedAt: Date }>>}
  */
+// RSS raw-XML cache: repeat fetches of the same feed within the TTL
+// (scheduler + manual preview landing close together) reuse one HTTP
+// request; concurrent callers share one in-flight fetch. Only HTTP 200
+// bodies are cached, so failures retry on the next call as before.
+const FEED_CACHE_TTL_MS = 5 * 60 * 1000;
+const feedCache = new Map(); // url -> { at, data }
+const feedInflight = new Map(); // url -> Promise<resp>
+
+async function fetchFeedXml(feed) {
+    const hit = feedCache.get(feed.url);
+    if (hit && Date.now() - hit.at < FEED_CACHE_TTL_MS) {
+        return { status: 200, data: hit.data };
+    }
+    if (!feedInflight.has(feed.url)) {
+        feedInflight.set(
+            feed.url,
+            axios
+                .get(feed.url, {
+                    headers: HEADERS,
+                    timeout: 15000,
+                    validateStatus: (status) => status < 500,
+                })
+                .then((resp) => {
+                    if (resp.status === 200 && resp.data) {
+                        feedCache.set(feed.url, { at: Date.now(), data: resp.data });
+                    }
+                    return resp;
+                })
+                .finally(() => feedInflight.delete(feed.url))
+        );
+    }
+    return feedInflight.get(feed.url);
+}
+
 async function fetchFeed(feed, category) {
     try {
-        const resp = await axios.get(feed.url, {
-            headers: HEADERS,
-            timeout: 15000,
-            validateStatus: (status) => status < 500,
-        });
+        const resp = await fetchFeedXml(feed);
         if (resp.status !== 200 || !resp.data) {
             logger.warn(`AI updates: ${feed.name} returned HTTP ${resp.status}`);
             return [];

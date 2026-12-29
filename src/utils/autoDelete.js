@@ -7,9 +7,14 @@
  * written to Mongo and restored at startup: entries whose time already passed
  * while the bot was down are deleted immediately, the rest are re-armed.
  *
- * The socket is resolved through a provider rather than captured in the closure —
+ * The socket is resolved at delete time, never captured per message —
  * `sock` is replaced on every reconnect, so a captured reference goes stale and
- * the delete silently fails even without a restart.
+ * the delete silently fails even without a restart. A wired provider wins;
+ * otherwise the most recently seen socket (updated on every schedule) is used,
+ * which is at least as fresh as any per-message capture.
+ *
+ * One sweeper timer total, armed for the earliest due entry — not one
+ * setTimeout per pending message.
  */
 
 import { logger } from './logger.js';
@@ -25,28 +30,36 @@ const BACKLOG_SPACING_MS = 400;
  * would produce a burst of guaranteed failures. Drop those instead.
  */
 const MAX_OVERDUE_MS = 48 * 60 * 60 * 1000;
+/** A hung delete must not stall the single sweeper (matches waMessage). */
+const DELETE_TIMEOUT_MS = 5000;
 
 /** @type {import('mongodb').Collection|null} */
 let _col = null;
 /** @type {(() => object|null)|null} */
 let _getSock = null;
-/** @type {Map<string, NodeJS.Timeout>} docId → timer */
-const timers = new Map();
+/** Most recent socket seen on any schedule — fallback when no provider wired. */
+let _lastSock = null;
+/** @type {Map<string, { chatId: string, messageKey: object, deleteAt: number }>} docId → entry */
+const entries = new Map();
+/** The one sweeper timer, armed for the earliest due entry. */
+let sweepTimer = null;
+let sweepDueAt = Infinity;
+let sweeping = false;
 
 function docIdFor(chatId, messageKey) {
     return `${chatId}:${messageKey?.id || ''}`;
 }
 
-function resolveSock(fallback) {
+function resolveSock() {
     if (_getSock) {
         try {
             const live = _getSock();
             if (live) return live;
         } catch {
-            // fall through to the caller's socket
+            // fall through to the last-seen socket
         }
     }
-    return fallback || null;
+    return _lastSock || null;
 }
 
 /**
@@ -68,7 +81,7 @@ export function initAutoDelete({ mongoDb = null, getSock = null } = {}) {
 
 /** Remove the persisted row for a delete that is done (or no longer wanted). */
 async function forget(docId) {
-    timers.delete(docId);
+    entries.delete(docId);
     if (!_col) return;
     try {
         await _col.deleteOne({ _id: docId });
@@ -78,33 +91,80 @@ async function forget(docId) {
 }
 
 /** Perform the actual delete-for-everyone, then drop the row. */
-async function runDelete(docId, chatId, messageKey, fallbackSock = null) {
-    const sock = resolveSock(fallbackSock);
+async function runDelete(docId, chatId, messageKey) {
+    const sock = resolveSock();
     if (!sock) {
         // No live socket — leave the row so the next startup retries it.
-        timers.delete(docId);
         return;
     }
     try {
-        await sock.sendMessage(chatId, { delete: messageKey });
+        await Promise.race([
+            sock.sendMessage(chatId, { delete: messageKey }),
+            new Promise((_, reject) => {
+                const t = setTimeout(() => reject(new Error('delete timeout')), DELETE_TIMEOUT_MS);
+                if (typeof t.unref === 'function') t.unref();
+            }),
+        ]);
         logger.info(`🗑️ Auto-deleted message in ${chatId}`);
     } catch {
-        // Already deleted, chat gone, or too old — nothing useful to retry.
+        // Already deleted, chat gone, too old, or timed out — nothing to retry.
     }
     await forget(docId);
 }
 
-function armTimer(docId, chatId, messageKey, delayMs, fallbackSock = null) {
-    const existing = timers.get(docId);
-    if (existing) clearTimeout(existing);
-
-    const delay = Math.max(0, Math.min(delayMs, MAX_TIMEOUT_MS));
-    const timer = setTimeout(() => {
-        void runDelete(docId, chatId, messageKey, fallbackSock);
+/** Arm the single sweeper for the earliest due entry (no-op if already sooner). */
+function armSweeper() {
+    if (!entries.size) {
+        if (sweepTimer) clearTimeout(sweepTimer);
+        sweepTimer = null;
+        sweepDueAt = Infinity;
+        return;
+    }
+    let earliest = Infinity;
+    for (const entry of entries.values()) {
+        if (entry.deleteAt < earliest) earliest = entry.deleteAt;
+    }
+    if (sweepTimer && sweepDueAt <= earliest) return; // already armed soon enough
+    if (sweepTimer) clearTimeout(sweepTimer);
+    sweepDueAt = earliest;
+    const delay = Math.max(0, Math.min(earliest - Date.now(), MAX_TIMEOUT_MS));
+    sweepTimer = setTimeout(() => {
+        sweepTimer = null;
+        sweepDueAt = Infinity;
+        void sweepDue();
     }, delay);
     // Never hold the process open just for a pending delete.
-    if (typeof timer.unref === 'function') timer.unref();
-    timers.set(docId, timer);
+    if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
+}
+
+/** Delete everything due, oldest first, sequentially so we never burst. */
+async function sweepDue() {
+    if (sweeping) return;
+    sweeping = true;
+    try {
+        for (;;) {
+            const now = Date.now();
+            const due = [...entries.entries()]
+                .filter(([, entry]) => entry.deleteAt <= now)
+                .sort((a, b) => a[1].deleteAt - b[1].deleteAt);
+            if (!due.length) break;
+            for (const [docId, entry] of due) {
+                // Skip if rescheduled/cleared while an earlier delete ran.
+                if (entries.get(docId) !== entry) continue;
+                entries.delete(docId);
+                await runDelete(docId, entry.chatId, entry.messageKey);
+            }
+        }
+    } finally {
+        sweeping = false;
+        armSweeper();
+    }
+}
+
+/** Upsert one pending delete and make sure the sweeper will reach it. */
+function scheduleEntry(docId, chatId, messageKey, deleteAt) {
+    entries.set(docId, { chatId, messageKey, deleteAt });
+    armSweeper();
 }
 
 /**
@@ -115,12 +175,13 @@ function armTimer(docId, chatId, messageKey, delayMs, fallbackSock = null) {
  * @param {number} delayMs - Delay in milliseconds (default 5 hours)
  */
 export function scheduleAutoDelete(sock, chatId, messageKey, delayMs = AUTO_DELETE_MS) {
-    if (!sock || !chatId || !messageKey?.id) return;
+    if ((!sock && !_getSock) || !chatId || !messageKey?.id) return;
+    if (sock) _lastSock = sock;
 
     const docId = docIdFor(chatId, messageKey);
     const deleteAt = Date.now() + delayMs;
 
-    armTimer(docId, chatId, messageKey, delayMs, sock);
+    scheduleEntry(docId, chatId, messageKey, deleteAt);
 
     if (_col) {
         // Fire-and-forget: persistence must never slow the reply path.
@@ -181,10 +242,10 @@ export async function restorePendingDeletes() {
 
         if (lateBy >= 0) {
             // Due while we were down — stagger so a long outage does not burst.
-            armTimer(row._id, chatId, messageKey, overdue * BACKLOG_SPACING_MS);
+            scheduleEntry(row._id, chatId, messageKey, now + overdue * BACKLOG_SPACING_MS);
             overdue += 1;
         } else {
-            armTimer(row._id, chatId, messageKey, -lateBy);
+            scheduleEntry(row._id, chatId, messageKey, dueAt);
             restored += 1;
         }
     }
@@ -223,14 +284,16 @@ export async function sendAndDelete(sock, chatId, content, originalMsg = null, d
  * the next start picks them up — that is the whole point of the journal.
  */
 export function clearAllScheduledDeletes() {
-    for (const timer of timers.values()) clearTimeout(timer);
-    timers.clear();
+    if (sweepTimer) clearTimeout(sweepTimer);
+    sweepTimer = null;
+    sweepDueAt = Infinity;
+    entries.clear();
     logger.info('🗑️ Cleared in-memory auto-delete timers (persisted rows kept)');
 }
 
-/** Pending timer count — useful for /status style diagnostics. */
+/** Pending delete count — useful for /status style diagnostics. */
 export function pendingDeleteCount() {
-    return timers.size;
+    return entries.size;
 }
 
 export const AUTO_DELETE_5_HOURS = AUTO_DELETE_MS;
