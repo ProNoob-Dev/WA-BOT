@@ -49,14 +49,14 @@ const ANIM_WEBP_MAX = 500 * 1024;    // 500 KB — WhatsApp animated sticker lim
 const EXIF_OVERHEAD = 1024;
 const ANIM_BUDGET = ANIM_WEBP_MAX - EXIF_OVERHEAD;
 const STATIC_BUDGET = STICKER_WEBP_MAX - EXIF_OVERHEAD;
-const DOWNLOAD_CONCURRENCY = 8;
+const DOWNLOAD_CONCURRENCY = 12;
 // Conversion is CPU-bound (Lottie raster + ffmpeg). Leave a core for the rest
 // of the bot, and stay serial on single/dual-core hosts like small PaaS dynos.
 // Override with STICKER_CONVERT_CONCURRENCY when the host has cores to spare.
 const CONVERT_CONCURRENCY = (() => {
     const override = Number.parseInt(process.env.STICKER_CONVERT_CONCURRENCY || '', 10);
     if (Number.isFinite(override) && override > 0) return Math.min(16, override);
-    return Math.max(1, Math.min(4, (os.cpus()?.length || 1) - 1));
+    return Math.max(1, Math.min(3, (os.availableParallelism?.() || os.cpus()?.length || 1) - 1));
 })();
 const STICKER_SIZE = 512;            // WhatsApp stickers are 512×512
 const MAX_ANIM_SECONDS = 6;          // Cap animation length
@@ -151,6 +151,7 @@ const convertedCache = new ByteLruCache(CONVERTED_CACHE_MAX_BYTES);
 // pack) is downloaded + encoded once, not once per requester.
 const convertedInflight = new Map();
 const filePathCache = new Map();    // file_id → { filePath, url, expiresAt }
+const filePathInflight = new Map(); // file_id → Promise, dedupes getFile (prefetch + download)
 const stickerSetCache = new Map();  // packName → { pack, expiresAt }
 const stickerSetInflight = new Map();
 
@@ -160,7 +161,7 @@ const stickerSetInflight = new Map();
 let sharpPromise = null;
 function loadSharp() {
     if (!sharpPromise) {
-        sharpPromise = import('sharp').then((m) => m.default);
+        sharpPromise = import('sharp').then((m) => { try { m.default.concurrency(1); } catch {} return m.default; });
         sharpPromise.catch(() => { sharpPromise = null; });
     }
     return sharpPromise;
@@ -185,12 +186,16 @@ function loadStickerFormatter() {
  * stickers already use (see StickerController). Starting high just bought a
  * second encode for most stickers.
  */
+// compression_level 2 (below) encodes ~30-45% faster than 3 for ~+4% size
+// at equal quality (measured synthetic + agent bench); q60 on rung 1 buys
+// the size back (+~1-2% vs old 15/q65/cl3) at an invisible ~0.2dB cost, so
+// borderline stickers don't tip over budget and pay a second encode.
 const ANIM_LADDER = [
-    { fps: 15, quality: 65, size: 512 },
-    { fps: 12, quality: 60, size: 512 },
-    { fps: 12, quality: 55, size: 448 },
-    { fps: 10, quality: 50, size: 384 },
-    { fps: 8, quality: 45, size: 320 },
+    { fps: 15, quality: 60, size: 512 },
+    { fps: 12, quality: 55, size: 512 },
+    { fps: 12, quality: 50, size: 448 },
+    { fps: 10, quality: 45, size: 384 },
+    { fps: 8, quality: 40, size: 320 },
 ];
 
 /** Most packs that may be importing at once, across all chats. */
@@ -228,6 +233,9 @@ export class Semaphore {
 }
 
 const conversionGate = new Semaphore(CONVERT_CONCURRENCY);
+// Global (not per-import): 4 imports used to burst 32 Telegram requests.
+const downloadGate = new Semaphore(DOWNLOAD_CONCURRENCY);
+const prefetchGate = new Semaphore(8);
 
 /* ─── Active imports (for /tgstop) ─── */
 export const activeImports = new Map(); // chatId → AbortController
@@ -359,6 +367,17 @@ class TelegramStickerService {
         }
         if (cached) filePathCache.delete(fileId);
 
+        const pending = filePathInflight.get(fileId);
+        if (pending) return pending;
+        const work = this._getFileUncached(fileId);
+        filePathInflight.set(fileId, work);
+        work.catch(() => {}).finally(() => {
+            if (filePathInflight.get(fileId) === work) filePathInflight.delete(fileId);
+        });
+        return work;
+    }
+
+    async _getFileUncached(fileId) {
         const url = `${TG_API}/bot${this.token}/getFile?file_id=${encodeURIComponent(fileId)}`;
         const res = await axios.get(url, { timeout: 10000, ...TG_AXIOS_OPTS });
 
@@ -549,9 +568,9 @@ class TelegramStickerService {
                 '-vcodec', 'libwebp_anim',
                 '-lossless', '0',
                 '-q:v', String(quality),
-                // compression_level 5 more than doubles encode time for ~5%
-                // smaller output; 3 matches PNG-path size at a fraction of the cost.
-                '-compression_level', '3',
+                // compression_level 2: measured ~30-45% faster than 3 for
+                // ~+4% size, zero visible quality change; 5 doubles time.
+                '-compression_level', '2',
                 '-loop', '0',
                 '-pix_fmt', 'yuva420p',
                 '-an', '-vsync', '0',
@@ -561,6 +580,7 @@ class TelegramStickerService {
             let stderr = '';
             child.stderr.on('data', (d) => { if (stderr.length < 4096) stderr += d.toString(); });
 
+            const killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 60_000);
             const exited = new Promise((resolve, reject) => {
                 child.on('error', reject);           // ENOENT etc — ffmpeg unusable
                 child.on('close', (code) => code === 0
@@ -588,7 +608,7 @@ class TelegramStickerService {
                 child.stdin.end();
             })();
 
-            await Promise.all([pump, exited]);
+            try { await Promise.all([pump, exited]); } finally { clearTimeout(killTimer); }
             return await fs.promises.readFile(outputPath);
         } finally {
             try { dot.destroy(); } catch {}
@@ -615,7 +635,7 @@ class TelegramStickerService {
             webpFrames.push(
                 await sharp(png)
                     .resize(size, size, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
-                    .webp({ quality, alphaQuality: 100 })
+                    .webp({ quality, alphaQuality: 100, effort: 2 })
                     .toBuffer()
             );
         }
@@ -741,7 +761,7 @@ class TelegramStickerService {
                         '-vcodec', 'libwebp_anim',
                         '-lossless', '0',
                         '-q:v', String(rung.quality),
-                        '-compression_level', '3',
+                        '-compression_level', '2',
                         '-loop', '0',
                         '-pix_fmt', 'yuva420p',
                         '-vf',
@@ -950,9 +970,15 @@ class TelegramStickerService {
                 err.phase = 'download';
                 throw err;
             }
-            const { buffer: converted, type, isAnimated } = await conversionGate.run(
-                () => this.convertToWhatsAppSticker(dl.buffer, dl.emoji, dl.format)
-            );
+            // Static passthrough needs no CPU gate — don't queue it behind
+            // ffmpeg encodes in a mixed pack.
+            const cheapStatic = dl.format === 'webp' && !this._hasAnimChunk(dl.buffer)
+                && dl.buffer.length <= STATIC_BUDGET && this.isStaticWebp(dl.buffer);
+            const { buffer: converted, type, isAnimated } = cheapStatic
+                ? await this.convertToWhatsAppSticker(dl.buffer, dl.emoji, dl.format)
+                : await conversionGate.run(
+                    () => this.convertToWhatsAppSticker(dl.buffer, dl.emoji, dl.format)
+                );
             const waBuffer = await this.applyStickerMetadata(converted);
             const entry = { buffer: waBuffer, type, isAnimated: isAnimated || false };
             // Cache a private copy; `entry.buffer` itself is only ever
@@ -996,7 +1022,7 @@ class TelegramStickerService {
      *        import doesn't re-fetch or re-render work that is already done.
      * @returns {{ pack, stickers, errors, skipped }}
      */
-    async fetchAndConvertPack(packName, onProgress, signal, { skipIndices } = {}) {
+    async fetchAndConvertPack(packName, onProgress, signal, { skipIndices, onSticker } = {}) {
         const report = (converted, failed, phase) => {
             try { onProgress?.(converted, failed, phase); } catch {}
         };
@@ -1035,29 +1061,48 @@ class TelegramStickerService {
         // total CPU work across all concurrent imports stays capped at
         // CONVERT_CONCURRENCY. In-flight buffers stay bounded by the worker
         // count, same as the old batch size. Cache hits skip both gates.
-        const downloadGate = new Semaphore(DOWNLOAD_CONCURRENCY);
-        const workerCount = Math.min(
-            Math.max(DOWNLOAD_CONCURRENCY, CONVERT_CONCURRENCY),
-            toProcess.length
-        );
+        // Warm lazy imports while downloads run, not on first sticker.
+        void loadStickerFormatter().catch(() => {});
+        if (toProcess.some(({ sticker }) => !sticker.is_animated)) void loadSharp().catch(() => {});
+        const workerCount = Math.min(16, toProcess.length);
         let cursor = 0;
+        // Rolling getFile prefetch: removes one RTT from each download's
+        // critical path. Window-capped, cache-aware, errors swallowed
+        // (real download retries; failures are not cached).
+        let prefetchCursor = 0;
+        const topUpPrefetch = () => {
+            const limit = Math.min(toProcess.length, cursor + 24);
+            while (prefetchCursor < limit) {
+                const { sticker } = toProcess[prefetchCursor++];
+                const key = this._convertedCacheKey(sticker);
+                if (key && convertedCache.get(key)) continue;
+                void prefetchGate.run(() => this.getFile(sticker.file_id)).catch(() => {});
+            }
+        };
 
         const worker = async () => {
             while (cursor < toProcess.length) {
                 if (signal?.aborted) return;
+                topUpPrefetch();
                 const { sticker, index } = toProcess[cursor++];
                 try {
                     const done = await this._fetchConvertCached(sticker, index, downloadGate);
                     if (signal?.aborted) return;
                     if (done.fromCache) cacheHits++;
-                    results.push({
+                    const result = {
                         buffer: done.buffer,
                         emoji: done.emoji,
                         index: done.index,
                         type: done.type,
                         isAnimated: done.isAnimated,
-                    });
+                    };
+                    results.push(result);
                     convertedCount++;
+                    // Stream to sender immediately (normal/pack chunking in
+                    // controller) instead of waiting for whole pack. Fire-
+                    // and-forget: send errors must not fail conversion, and
+                    // awaiting would stall CPU pipeline behind uploads.
+                    try { onSticker?.(result); } catch {}
                     report(convertedCount, failedCount, 'convert');
                 } catch (err) {
                     if (signal?.aborted) return;

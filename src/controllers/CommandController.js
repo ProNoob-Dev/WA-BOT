@@ -89,6 +89,7 @@ import {
     isImportActive,
     activeImports,
     MAX_CONCURRENT_IMPORTS,
+    Semaphore,
 } from '../services/TelegramStickerService.js';
 
 import {
@@ -344,14 +345,21 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
 
     let statusMsg = null;
     let cancelMsg = null;
+    let cancelMsgPromise = null;
     const abortController = new AbortController();
     const { signal } = abortController;
     const chatKey = String(chatId);
     activeImports.set(chatKey, abortController);
 
     try {
-        const { createProgressBar } = await import('../utils/progressBar.js');
-        const { editMessageText } = await import('../utils/waMessage.js');
+        // Start pack fetch now so its RTT overlaps status/cancel sends below
+        // instead of serialising before first download.
+        const packPromise = telegramStickerService.getStickerSet(packName);
+        packPromise.catch(() => {}); // awaited below; guard unhandled rejection
+        const [{ createProgressBar }, { editMessageText }] = await Promise.all([
+            import('../utils/progressBar.js'),
+            import('../utils/waMessage.js'),
+        ]);
 
         // Progress ticks are frequent (one per conversion, one per send) and
         // purely cosmetic. Two guards matter here:
@@ -385,7 +393,8 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
         }, quotedMessage);
 
         pendingTgStkCancels.set(chatKey, { senderJid });
-        try {
+        // Cancel button is a shortcut; don't block pack fetch on its send.
+        cancelMsgPromise = (async () => { try {
             cancelMsg = await sock.sendMessage(chatId, {
                 replyButtons: {
                     body: 'Import chal raha hai. Rokna hai to cancel dabao.',
@@ -396,9 +405,9 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
         } catch (err) {
             // Progress text already carries /tgstop — button is a shortcut.
             logger.warn(`TG stk cancel button failed, /tgstop fallback: ${err?.message || err}`);
-        }
+        } })();
 
-        const pack = await telegramStickerService.getStickerSet(packName);
+        const pack = await packPromise;
         const total = pack.stickers?.length || 0;
 
         const counts = { static: 0, animated: 0, video: 0 };
@@ -447,27 +456,96 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
             );
         }
 
+        // Stream sends as stickers convert (first sticker in ~one conversion,
+        // not whole-pack time). Normal: send gate 3, completion order
+        // (displacement bounded by in-flight workers). Pack: flush each
+        // 30-sticker chunk as soon as it fills, remainder at end.
+        let sent = 0;
+        let sendFailed = 0;
+        let animatedSent = 0;
+        const sendTasks = [];
+        const sendGate = new Semaphore(3);
+        const sentPacks = [];
+        let packChunk = [];
+        let packChunkNo = 0;
+        let firstSend = true;
+        const progressFrame = () => {
+            const done = resumeCount + sent + sendFailed;
+            const pct = total ? Math.round((done / total) * 100) : 0;
+            return `🎭 *Importing Telegram Stickers*\n\n📦 *${pack.title || packName}*\n` +
+                `\n${createProgressBar(pct)} ${done}/${total}\n` +
+                `📤 Sending… ${sent} sent${sendFailed ? `, ${sendFailed} failed` : ''}` +
+                (animatedSent ? ` · ${animatedSent} animated` : '') +
+                `\n\n_Send /tgstop to cancel._`;
+        };
+        const enqueueNormalSend = (sticker) => {
+            const quoted = firstSend ? quotedMessage : null;
+            firstSend = false;
+            sendTasks.push(sendGate.run(async () => {
+                if (signal.aborted) return;
+                const msg = { sticker: sticker.buffer };
+                if (sticker.isAnimated) msg.isAnimated = true;
+                const ok = await sendStickerResiliently(sock, chatId, msg, quoted, getSock, signal).catch(() => false);
+                if (ok) {
+                    if (sticker.isAnimated) animatedSent++;
+                    sent++;
+                    importProgress.markDone(chatId, packName, sticker.index);
+                    if (sent % 10 === 0) importProgress.flush();
+                } else if (!signal.aborted) sendFailed++;
+                void updateProgress(progressFrame());
+            }));
+        };
+        const flushPackChunk = (chunk) => {
+            packChunkNo++;
+            const chunkNo = packChunkNo;
+            // Sequential pack sends via chained task to avoid flooding.
+            const prev = sendTasks[sendTasks.length - 1] || Promise.resolve();
+            sendTasks.push(prev.then(async () => {
+                if (signal.aborted) return;
+                const stickerPack = {
+                    name: (pack.title || packName) + (total > 30 ? ` ${chunkNo}` : ''),
+                    publisher: stickerPackPublisher(),
+                    description: stickerPackAuthor(),
+                    cover: chunk[0].buffer,
+                    stickers: chunk.map((st) => ({ data: st.buffer, emojis: st.emoji ? [st.emoji] : [] })),
+                };
+                const ok = await sendStickerResiliently(sock, chatId, { stickerPack }, quotedMessage, getSock, signal).catch(() => false);
+                if (ok) {
+                    sentPacks.push(stickerPack);
+                    sent += chunk.length;
+                    animatedSent += chunk.filter((st) => st.isAnimated).length;
+                    for (const st of chunk) importProgress.markDone(chatId, packName, st.index);
+                    importProgress.flush();
+                } else if (!signal.aborted) sendFailed += chunk.length;
+                void updateProgress(progressFrame());
+            }));
+        };
+        const onSticker = (sticker) => {
+            if (mode === 'pack') {
+                packChunk.push(sticker);
+                if (packChunk.length >= 30) { flushPackChunk(packChunk); packChunk = []; }
+            } else enqueueNormalSend(sticker);
+        };
+
         const { stickers, errors, skipped } = await telegramStickerService.fetchAndConvertPack(
             packName,
             async (converted, failed, phase) => {
                 if (signal.aborted) return;
-                const done = converted + failed + resumeCount;
-                const pct = Math.round((done / total) * 100);
-                const bar = createProgressBar(pct);
-                await updateProgress(
-                    `🎭 *Importing Telegram Stickers*\n\n📦 *${pack.title || packName}*\n` +
-                    `\n${bar} ${done}/${total}\n🔄 Processing… ${done}/${total}` +
-                    (resumeCount ? `\n_(${resumeCount} carried over from last run)_` : '') +
-                    `\n\n_Send /tgstop to cancel._`
-                );
+                void updateProgress(progressFrame());
             },
             signal,
-            { skipIndices: alreadyDone }
+            { skipIndices: alreadyDone, onSticker }
         );
+        if (mode === 'pack' && packChunk.length && !signal.aborted) {
+            flushPackChunk(packChunk);
+            packChunk = [];
+        }
+        await Promise.allSettled(sendTasks);
+        importProgress.flush();
 
         if (signal.aborted) {
             await updateProgress(
-                `🛑 *Import cancelled.*\n_${resumeCount}/${total} done so far — run the same command to resume._`,
+                `🛑 *Import cancelled.*\n_${resumeCount + sent}/${total} done so far — run the same command to resume._`,
                 { force: true }
             );
             return;
@@ -484,51 +562,10 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
             return;
         }
 
-        let sent = 0;
-        let sendFailed = 0;
-        let animatedSent = 0;
         if (mode === 'pack') {
-            // WhatsApp sticker pack (View sticker pack), split at 30 like
-            // other bots do — 119 stickers become 4 packs.
-            const chunks = chunkStickers(stickers, 30);
-            const sentPacks = [];
-            for (let ci = 0; ci < chunks.length; ci++) {
-                if (signal.aborted) break;
-                const chunk = chunks[ci];
-                const name = (pack.title || packName) + (chunks.length > 1 ? ` ${ci + 1}` : '');
-                const stickerPack = {
-                    name,
-                    publisher: stickerPackPublisher(),
-                    // Credit in description, so it shows on the pack card.
-                    description: stickerPackAuthor(),
-                    cover: chunk[0].buffer,
-                    stickers: chunk.map((st) => ({
-                        data: st.buffer,
-                        emojis: st.emoji ? [st.emoji] : [],
-                    })),
-                };
-                const ok = await sendStickerResiliently(sock, chatId, {
-                    stickerPack,
-                }, quotedMessage, getSock, signal);
-                if (ok) {
-                    sentPacks.push(stickerPack);
-                    sent += chunk.length;
-                    animatedSent += chunk.filter((st) => st.isAnimated).length;
-                    for (const st of chunk) importProgress.markDone(chatId, packName, st.index);
-                } else {
-                    sendFailed += chunk.length;
-                }
-                const done = resumeCount + sent + sendFailed;
-                await updateProgress(
-                    `🎭 *${pack.title || packName}*\n\n📦 Pack ${ci + 1}/${chunks.length} ${ok ? 'sent' : 'failed'} — ${done}/${total}\n\n_Send /tgstop to cancel._`
-                );
-            }
-            importProgress.flush();
             const totalDeliveredPack = resumeCount + sent;
             if (totalDeliveredPack >= total) importProgress.clear(chatId, packName);
             importProgress.flush();
-            // Auto-forward the finished pack(s) to sticker-on groups, like
-            // normal mode does with loose stickers. Cancel stops forwarding.
             let packBroadcast = null;
             if (!signal.aborted && stickerForwarder?.broadcastStickerPacks && sentPacks.length) {
                 try {
@@ -544,72 +581,18 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
                 }
             }
             await updateProgress(
-                (signal.aborted
-                    ? `🛑 *Import cancelled.*\n_${totalDeliveredPack}/${total} done so far — run the same command to resume._`
-                    : `✅ *${pack.title || packName}* — ${sentPacks.length} sticker pack(s) sent, ${sent} sticker(s)` +
-                      (sendFailed ? `\n❌ ${sendFailed} failed` : '') +
-                      (packBroadcast?.sent
-                          ? `\n📤 Forwarded ${packBroadcast.sent} pack(s) to ${packBroadcast.targets.length} sticker group(s)` +
-                            (packBroadcast.failed ? `, ${packBroadcast.failed} failed` : '')
-                          : '') +
-                      `\n_Pack: ${totalDeliveredPack}/${total} stickers sent_`),
+                `✅ *${pack.title || packName}* — ${sentPacks.length} sticker pack(s) sent, ${sent} sticker(s)` +
+                (sendFailed ? `\n❌ ${sendFailed} failed` : '') +
+                (packBroadcast?.sent
+                    ? `\n📤 Forwarded ${packBroadcast.sent} pack(s) to ${packBroadcast.targets.length} sticker group(s)` +
+                      (packBroadcast.failed ? `, ${packBroadcast.failed} failed` : '')
+                    : '') +
+                `\n_Pack: ${totalDeliveredPack}/${total} stickers sent_`,
                 { force: true }
             );
             logger.info(`TG sticker pack (pack mode) imported: ${packName} — ${sent} sent in ${sentPacks.length} pack(s), ${sendFailed} failed, forwarded ${packBroadcast?.sent || 0}`);
             return;
         }
-        // Sends are network-bound (upload), so run a few at once instead of
-        // strictly one at a time — a 45-sticker pack took minutes serially.
-        // Chunks keep the pack order roughly intact and the progress honest.
-        const SEND_CONCURRENCY = 3;
-        for (let start = 0; start < stickers.length; start += SEND_CONCURRENCY) {
-            if (signal.aborted) {
-                importProgress.flush();
-                await updateProgress(
-                    `🛑 *Import cancelled mid-send.*\n`
-                    + `_${resumeCount + sent}/${total} sent — run \`/tgstk ${packName}\` again to resume._`,
-                    { force: true }
-                );
-                return;
-            }
-
-            const chunk = stickers.slice(start, start + SEND_CONCURRENCY);
-            await Promise.all(chunk.map(async (sticker) => {
-                // Everything is a WebP sticker — animated ones carry an ANIM chunk
-                // and the isAnimated flag so WhatsApp plays them.
-                const stickerMsg = { sticker: sticker.buffer };
-                if (sticker.isAnimated) stickerMsg.isAnimated = true;
-
-                const ok = await sendStickerResiliently(
-                    sock, chatId, stickerMsg, quotedMessage, getSock, signal
-                );
-
-                if (ok) {
-                    if (sticker.isAnimated) animatedSent++;
-                    sent++;
-                    // Checkpoint by the sticker's index in the Telegram pack, so a
-                    // crash or /tgstop mid-pack resumes here instead of restarting.
-                    importProgress.markDone(chatId, packName, sticker.index);
-                } else {
-                    sendFailed++;
-                }
-            }));
-
-            const done = resumeCount + sent + sendFailed;
-            const pct = Math.round((done / total) * 100);
-            const bar = createProgressBar(pct);
-            await updateProgress(
-                `🎭 *Importing Telegram Stickers*\n\n📦 *${pack.title || packName}*\n` +
-                `\n${bar} ${done}/${total}\n` +
-                `📤 Sending… ${sent} sent${sendFailed ? `, ${sendFailed} failed` : ''}` +
-                (animatedSent ? ` · ${animatedSent} animated` : '') +
-                `\n\n_Send /tgstop to cancel._`
-            );
-
-            // Small gap between chunks so WhatsApp isn't flooded.
-            await new Promise((r) => setTimeout(r, 100));
-        }
-        importProgress.flush();
 
         // Mirror the pack into the configured sticker-forwarding groups, so an
         // import run from any chat lands in the shared collection too. Skipped
@@ -669,6 +652,7 @@ async function handleTgStickers(sock, chatId, args, quotedMessage, stickerForwar
         importProgress.flush();
         activeImports.delete(chatKey);
         pendingTgStkCancels.delete(chatKey);
+        try { await cancelMsgPromise; } catch {}
         if (cancelMsg?.key) {
             // Import is over — remove the now-stale cancel button.
             try { await sock.sendMessage(chatId, { delete: cancelMsg.key }); } catch { /* best-effort */ }
