@@ -251,6 +251,71 @@ export function parseTgStkCancel(text) {
         .includes(String(text || '').trim().toLowerCase());
 }
 
+// /horo picker + result buttons. Ids carry the sign so a tap needs no
+// pending state (anyone in the group can tap, old buttons give today's
+// horoscope). Buttons/list may not show on iPhone, so every message also
+// carries the typed fallback: /horo capricorn. Service stays lazy-loaded.
+const HORO_SIGNS = ['aries','taurus','gemini','cancer','leo','virgo','libra',
+    'scorpio','sagittarius','capricorn','aquarius','pisces'];
+
+export function parseHoroAction(text) {
+    const t = String(text || '').trim().toLowerCase();
+    if (t === 'horo:another') return { type: 'another' };
+    const m = t.match(/^horo:(?:sign|match):([a-z]+)$/);
+    if (m && HORO_SIGNS.includes(m[1])) return { type: 'sign', sign: m[1] };
+    return null;
+}
+
+export async function sendHoroPicker(sock, chatId, originalMsg = null, intro = '') {
+    const { horoscopeService } = await import('../services/HoroscopeService.js');
+    const body =
+        (intro ? `${intro}\n\n` : '') +
+        '🌟 *DAILY HOROSCOPE* 🌟\n\nApna zodiac sign choose karo 👇\n\n' +
+        '_List na dikhe to type karo:_ `/horo capricorn`';
+    try {
+        await sock.sendMessage(chatId, {
+            list: {
+                title: '🌟 Daily Horoscope',
+                body,
+                buttonText: '🌟 Choose your sign',
+                footer: 'iPhone par list na dikhe to /horo capricorn type karo',
+                sections: [{ title: 'Zodiac signs', rows: horoscopeService.getSignOptions() }],
+            },
+        }, originalMsg ? { quoted: originalMsg } : {});
+    } catch (err) {
+        logger.warn(`Horo list failed, text fallback: ${err?.message || err}`);
+        await safeSendMessage(sock, chatId, { text: horoscopeService.getSignsList() }, originalMsg);
+    }
+}
+
+export async function sendHoroResult(sock, chatId, sign, originalMsg = null) {
+    const { horoscopeService } = await import('../services/HoroscopeService.js');
+    const data = await horoscopeService.fetchHoroscope(sign);
+    if (data.error === 'invalid_sign') {
+        await sendHoroPicker(sock, chatId, originalMsg, '❌ *Invalid zodiac sign!*');
+        return;
+    }
+    const card = horoscopeService.formatMessage(data);
+    if (data.error) {
+        await safeSendMessage(sock, chatId, { text: card }, originalMsg);
+        return;
+    }
+    const match = horoscopeService.normalizeSign(data.compatibility);
+    const buttons = [{ id: 'horo:another', text: '🔄 Another sign' }];
+    if (match) buttons.push({ id: `horo:match:${match}`, text: '💞 Best match' });
+    const typed = match
+        ? `iPhone: /horo = another sign, /horo ${match} = best match`
+        : 'iPhone: /horo = another sign';
+    try {
+        await sock.sendMessage(chatId, {
+            replyButtons: { body: card, footer: typed, buttons },
+        }, originalMsg ? { quoted: originalMsg } : {});
+    } catch (err) {
+        logger.warn(`Horo buttons failed, text fallback: ${err?.message || err}`);
+        await safeSendMessage(sock, chatId, { text: `${card}\n\n_${typed}_` }, originalMsg);
+    }
+}
+
 export function chunkStickers(stickers, size = 30) {
     const out = [];
     for (let i = 0; i < stickers.length; i += size) out.push(stickers.slice(i, i + size));
@@ -983,20 +1048,10 @@ export const COMMAND_HANDLERS = {
     news: ({ sock, chatId, senderJid, ctx }) => handleNews(sock, chatId, senderJid, ctx),
     github: ({ sock, chatId, senderJid, ctx }) => handleGithub(sock, chatId, senderJid, ctx),
     awesome: ({ sock, chatId, senderJid, ctx }) => handleAwesome(sock, chatId, senderJid, ctx),
-    horo: async ({ sock, chatId, senderJid, args, originalMsg, ctx }) => {
+    horo: async ({ sock, chatId, args, originalMsg }) => {
         try {
-            const { horoscopeService } = await import('../services/HoroscopeService.js');
-            const sign = args[0];
-            if (!sign) {
-                const listMsg = horoscopeService.getSignsList();
-                await safeSendMessage(sock, chatId, { text: listMsg }, originalMsg);
-            } else {
-                const data = await horoscopeService.fetchHoroscope(sign);
-                if (data.error === 'api_error') {
-                }
-                const msg = horoscopeService.formatMessage(data);
-                await safeSendMessage(sock, chatId, { text: msg }, originalMsg);
-            }
+            if (!args[0]) await sendHoroPicker(sock, chatId, originalMsg);
+            else await sendHoroResult(sock, chatId, args[0], originalMsg);
         } catch (err) {
             logger.error('Horoscope command error:', err);
             await safeSendMessage(sock, chatId, { text: '⚠️ Failed to fetch horoscope. Please try again.' }, originalMsg);
@@ -1401,6 +1456,19 @@ class CommandController {
     async tryHandlePendingInput(sock, chatId, messageText, senderJid, originalMsg = null) {
         if (messageText?.trim()?.startsWith('/')) {
             return false;
+        }
+
+        // /horo list/button tap (id carries the sign, no pending state).
+        const horoAction = parseHoroAction(messageText);
+        if (horoAction) {
+            try {
+                if (horoAction.type === 'another') await sendHoroPicker(sock, chatId, originalMsg);
+                else await sendHoroResult(sock, chatId, horoAction.sign, originalMsg);
+            } catch (err) {
+                logger.error('Horoscope button error:', err);
+                await safeSendMessage(sock, chatId, { text: '⚠️ Failed to fetch horoscope. Please try again.' }, originalMsg);
+            }
+            return true;
         }
 
         // /tgstk cancel button tap. Only whoever started the import may

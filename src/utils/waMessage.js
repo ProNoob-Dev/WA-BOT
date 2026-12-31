@@ -108,6 +108,16 @@ export function getTextFromWAMessage(message) {
         return c.documentMessage.caption;
     }
     // Button taps arrive as reply messages, not typed text.
+    // Horo button ids carry the sign, the label alone would lose it.
+    if (c.templateButtonReplyMessage?.selectedId?.startsWith('horo:')) {
+        return c.templateButtonReplyMessage.selectedId;
+    }
+    if (c.buttonsResponseMessage?.selectedButtonId?.startsWith('horo:')) {
+        return c.buttonsResponseMessage.selectedButtonId;
+    }
+    if (c.listResponseMessage?.singleSelectReply?.selectedRowId) {
+        return c.listResponseMessage.singleSelectReply.selectedRowId;
+    }
     if (c.templateButtonReplyMessage?.selectedDisplayText) {
         return c.templateButtonReplyMessage.selectedDisplayText;
     }

@@ -959,7 +959,9 @@ class WhatsAppService {
                     .includes((messageTextPreview || '').trim().toLowerCase()))
                 || (this.commandController?.hasPendingTgStkCancel?.(chatId)
                     && ['tgstop', 'cancel import', '🛑 cancel import']
-                        .includes((messageTextPreview || '').trim().toLowerCase())));
+                        .includes((messageTextPreview || '').trim().toLowerCase()))
+                || /^horo:(another|(sign|match):[a-z]+)$/
+                    .test((messageTextPreview || '').trim().toLowerCase()));
         if (msg.key.fromMe && !selfChat && !isCommandMessage && !tgChoiceReply) {
             return;
         }

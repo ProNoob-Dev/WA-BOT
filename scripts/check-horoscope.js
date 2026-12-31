@@ -83,5 +83,70 @@ function serviceWith({ ohmanda, app, vedika }) {
     console.log('ok 5 - usable-text guard');
 }
 
-console.log('\n5/5 horoscope checks passed');
+
+// 6. Option 1 picker/buttons: list rows, tap ids, iPhone typed fallback.
+{
+    const { parseHoroAction, sendHoroPicker, sendHoroResult } =
+        await import('../src/controllers/CommandController.js');
+    const { horoscopeService } = await import('../src/services/HoroscopeService.js');
+    const { getTextFromWAMessage } = await import('../src/utils/waMessage.js');
+
+    assert.deepEqual(parseHoroAction('horo:sign:capricorn'), { type: 'sign', sign: 'capricorn' });
+    assert.deepEqual(parseHoroAction('horo:match:scorpio'), { type: 'sign', sign: 'scorpio' });
+    assert.deepEqual(parseHoroAction('horo:another'), { type: 'another' });
+    assert.strictEqual(parseHoroAction('horo:sign:banana'), null);
+    assert.strictEqual(parseHoroAction('capricorn'), null, 'plain typed sign is not a tap');
+
+    // Tap extraction: list row id, button id (not label, label loses sign)
+    assert.strictEqual(getTextFromWAMessage({
+        listResponseMessage: { singleSelectReply: { selectedRowId: 'horo:sign:leo' }, title: '♌ Leo' },
+    }), 'horo:sign:leo');
+    assert.strictEqual(getTextFromWAMessage({
+        templateButtonReplyMessage: { selectedDisplayText: '💞 Best match', selectedId: 'horo:match:scorpio' },
+    }), 'horo:match:scorpio');
+    assert.strictEqual(getTextFromWAMessage({
+        interactiveResponseMessage: { nativeFlowResponseMessage: { paramsJson: '{"id":"horo:another"}' } },
+    }), 'horo:another');
+
+    const sent = [];
+    const sock = { sendMessage: async (jid, content) => { sent.push(content); return { key: {} }; } };
+
+    await sendHoroPicker(sock, '123@g.us', null);
+    assert.strictEqual(sent[0].list.sections[0].rows.length, 12, 'all 12 signs in one list');
+    assert.strictEqual(sent[0].list.sections[0].rows[9].id, 'horo:sign:capricorn');
+    assert.match(sent[0].list.body, /\/horo capricorn/, 'iPhone typed fallback in picker');
+
+    // List send fails -> full text sign list fallback
+    const badSock = { sendMessage: async () => { throw new Error('no list'); } };
+    // safeSendMessage needs a real-ish sock; picker fallback goes through it,
+    // so only assert the throw path is attempted via a recording sock instead:
+    let attempts = 0;
+    const flaky = { sendMessage: async (jid, content) => {
+        attempts++;
+        if (content.list) throw new Error('no list');
+        sent.push(content); return { key: { id: 'x', remoteJid: jid } };
+    } };
+    await sendHoroPicker(flaky, '123@g.us', null);
+    assert.match(sent.at(-1).text, /ZODIAC SIGNS/, 'text sign list fallback');
+    assert.match(sent.at(-1).text, /\/horo capricorn/);
+
+    horoscopeService.fetchHoroscope = async (sign) => ({
+        sign, emoji: '♑', dates: 'Dec 22 - Jan 19', horoscope: OHMANDA_TEXT,
+        mood: 'Calm', luckyNumber: 7, luckyColor: 'Blue',
+        compatibility: 'Scorpio', date: 'Thursday',
+    });
+    await sendHoroResult(sock, '123@g.us', 'capricorn', null);
+    const btns = sent.at(-1).replyButtons;
+    assert.deepEqual(btns.buttons.map(b => b.id), ['horo:another', 'horo:match:scorpio']);
+    assert.match(btns.footer, /\/horo scorpio/, 'iPhone typed fallback on result');
+    assert.match(btns.body, /CAPRICORN/);
+
+    horoscopeService.fetchHoroscope = async () => ({ error: 'invalid_sign' });
+    await sendHoroResult(sock, '123@g.us', 'banana', null);
+    assert.ok(sent.at(-1).list, 'invalid sign shows picker, not long text list');
+    assert.match(sent.at(-1).list.body, /Invalid zodiac sign/);
+    console.log('ok 6 - picker list, result buttons, tap ids, iPhone fallback');
+}
+
+console.log('\n6/6 horoscope checks passed');
 process.exit(0);

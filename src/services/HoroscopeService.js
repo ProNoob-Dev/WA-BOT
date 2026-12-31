@@ -432,6 +432,15 @@ class HoroscopeService {
         return msg;
     }
 
+    /** Rows for the /horo sign picker (id carries the sign). */
+    getSignOptions() {
+        return ZODIAC_SIGNS.map(sign => ({
+            id: `horo:sign:${sign}`,
+            title: `${ZODIAC_EMOJIS[sign]} ${sign.charAt(0).toUpperCase() + sign.slice(1)}`,
+            description: ZODIAC_DATES[sign],
+        }));
+    }
+
     /**
      * Get list of all zodiac signs formatted
      */
