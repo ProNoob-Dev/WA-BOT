@@ -114,7 +114,10 @@ function serviceWith({ ohmanda, app, vedika }) {
     await sendHoroPicker(sock, '123@g.us', null);
     assert.strictEqual(sent[0].list.sections[0].rows.length, 12, 'all 12 signs in one list');
     assert.strictEqual(sent[0].list.sections[0].rows[9].id, 'horo:sign:capricorn');
-    assert.match(sent[0].list.body, /\/horo capricorn/, 'iPhone typed fallback in picker');
+    assert.match(sent[0].list.body, /Choose your zodiac sign/, 'picker text is English');
+    assert.match(sent[0].list.body, /If the list does not appear, type:.*\/horo capricorn/, 'iPhone typed fallback in picker');
+    assert.strictEqual(sent[0].list.footer, 'If the list does not appear on iPhone, type /horo capricorn');
+    assert.doesNotMatch(`${sent[0].list.body}\n${sent[0].list.footer}`, /Apna|choose karo|na dikhe|type karo/);
 
     // List send fails -> full text sign list fallback
     const badSock = { sendMessage: async () => { throw new Error('no list'); } };

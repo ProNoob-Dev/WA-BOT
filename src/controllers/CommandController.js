@@ -270,15 +270,15 @@ export async function sendHoroPicker(sock, chatId, originalMsg = null, intro = '
     const { horoscopeService } = await import('../services/HoroscopeService.js');
     const body =
         (intro ? `${intro}\n\n` : '') +
-        '🌟 *DAILY HOROSCOPE* 🌟\n\nApna zodiac sign choose karo 👇\n\n' +
-        '_List na dikhe to type karo:_ `/horo capricorn`';
+        '🌟 *DAILY HOROSCOPE* 🌟\n\nChoose your zodiac sign 👇\n\n' +
+        '_If the list does not appear, type:_ `/horo capricorn`';
     try {
         await sock.sendMessage(chatId, {
             list: {
                 title: '🌟 Daily Horoscope',
                 body,
                 buttonText: '🌟 Choose your sign',
-                footer: 'iPhone par list na dikhe to /horo capricorn type karo',
+                footer: 'If the list does not appear on iPhone, type /horo capricorn',
                 sections: [{ title: 'Zodiac signs', rows: horoscopeService.getSignOptions() }],
             },
         }, originalMsg ? { quoted: originalMsg } : {});
