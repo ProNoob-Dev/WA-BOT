@@ -268,10 +268,7 @@ export function parseHoroAction(text) {
 
 export async function sendHoroPicker(sock, chatId, originalMsg = null, intro = '') {
     const { horoscopeService } = await import('../services/HoroscopeService.js');
-    const body =
-        (intro ? `${intro}\n\n` : '') +
-        '🌟 *DAILY HOROSCOPE* 🌟\n\nChoose your zodiac sign 👇\n\n' +
-        '_If the list does not appear, type:_ `/horo capricorn`';
+    const body = (intro ? `${intro}\n\n` : '') + 'Choose your zodiac sign 👇';
     try {
         await sock.sendMessage(chatId, {
             list: {
